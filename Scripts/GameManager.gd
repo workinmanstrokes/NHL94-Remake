@@ -40,6 +40,7 @@ var last_scoring_team: int = 0
 var banner_text: String = ""
 var banner_timer: float = 0.0
 var faceoff_pos: Vector2 = Vector2.ZERO
+var prev_puck_pos: Vector2 = Vector2.ZERO
 var faceoff_won_by: int = -1
 var resurfacer_pos: Vector2 = Vector2(-950, 0)
 var hitstop_timer: float = 0.0
@@ -226,6 +227,15 @@ func _build_rink_collision() -> void:
 	var posts = StaticBody2D.new(); posts.collision_layer = 1; posts.add_to_group("GoalPosts"); add_child(posts)
 	for gp in [Vector2(-990, -54), Vector2(-990, 54), Vector2(990, -54), Vector2(990, 54)]:
 		var pc = CollisionShape2D.new(); var ps = CircleShape2D.new(); ps.radius = 6.5; pc.shape = ps; pc.position = gp; posts.add_child(pc)
+	var nets = StaticBody2D.new(); nets.collision_layer = 1; nets.add_to_group("GoalNets"); add_child(nets)
+	for side in [-1.0, 1.0]:
+		var post_center = Vector2(side * 990.0, 0.0)
+		var p_top = post_center + Vector2(0.0, -54.0)
+		var p_bot = post_center + Vector2(0.0, 54.0)
+		var b_top = post_center + Vector2(side * 46.0, -42.0)
+		var b_bot = post_center + Vector2(side * 46.0, 42.0)
+		for seg in [[p_top, b_top], [b_top, b_bot], [b_bot, p_bot]]:
+			var nc = CollisionShape2D.new(); var ns = SegmentShape2D.new(); ns.a = seg[0]; ns.b = seg[1]; nc.shape = ns; nets.add_child(nc)
 
 func _spawn_puck_and_teams() -> void:
 	puck = CharacterBody2D.new()
@@ -260,7 +270,7 @@ func spawn_ice_spray(pos: Vector2, dir: Vector2) -> void:
 
 func _enter_faceoff(pos: Vector2, msg: String) -> void:
 	state = GameState.FACEOFF; state_timer = 1.65; faceoff_pos = pos; faceoff_won_by = -1
-	banner_text = msg; banner_timer = 1.65; puck.carrier = null; puck.velocity = Vector2.ZERO; puck.global_position = pos
+	banner_text = msg; banner_timer = 1.65; puck.carrier = null; puck.velocity = Vector2.ZERO; puck.global_position = pos; prev_puck_pos = pos
 	AudioManager.play_sfx("whistle", 0.78)
 	var h_off = {"C": Vector2(-36, 0), "LW": Vector2(-105, -145), "RW": Vector2(-105, 145), "LD": Vector2(-245, -105), "RD": Vector2(-245, 105), "G": Vector2(-978 - pos.x, -pos.y)}
 	var a_off = {"C": Vector2(36, 0),  "LW": Vector2(105, -145),  "RW": Vector2(105, 145),  "LD": Vector2(245, -105),  "RD": Vector2(245, 105),  "G": Vector2(978 - pos.x, -pos.y)}
@@ -315,9 +325,12 @@ func _process(delta: float) -> void:
 		GameState.GOAL_CELEBRATION:
 			state_timer -= delta
 			if state_timer <= 0.0: _enter_faceoff(Vector2.ZERO, "CENTER ICE — TAP WIN OR PRESS SPACE ON GREEN")
-		GameState.PENALTY_CALL, GameState.FIGHT:
+		GameState.PENALTY_CALL:
 			state_timer -= delta
 			if state_timer <= 0.0: _enter_faceoff(faceoff_pos, "POWER PLAY FACEOFF")
+		GameState.FIGHT:
+			state_timer -= delta
+			if state_timer <= 0.0: _enter_faceoff(faceoff_pos, "CENTER ICE FACEOFF")
 		GameState.INTERMISSION:
 			state_timer -= delta; resurfacer_pos.x += 580.0 * delta
 			if state_timer <= 0.0: period += 1; period_clock = 120.0; _enter_faceoff(Vector2.ZERO, "PERIOD %d — FACEOFF" % period)
@@ -344,10 +357,18 @@ func _handle_puck_pickups_and_rules() -> void:
 				return
 
 func _check_single_goal_scored() -> void:
-	if abs(puck.global_position.y) < 52.0:
-		if puck.global_position.x > 990.0 and puck.global_position.x < 1048.0:
+	var curr := puck.global_position
+	var prev := prev_puck_pos
+	prev_puck_pos = curr
+	if curr.x > 990.0 and prev.x <= 990.0:
+		var t := (990.0 - prev.x) / maxf(0.0001, curr.x - prev.x)
+		var cross_y := lerpf(prev.y, curr.y, t)
+		if absf(cross_y) < 52.0:
 			home_score += 1; _trigger_goal_celebration("GOAL! %s SCORES!" % home_info["name"], 0)
-		elif puck.global_position.x < -990.0 and puck.global_position.x > -1048.0:
+	elif curr.x < -990.0 and prev.x >= -990.0:
+		var t := (-990.0 - prev.x) / minf(-0.0001, curr.x - prev.x)
+		var cross_y := lerpf(prev.y, curr.y, t)
+		if absf(cross_y) < 52.0:
 			away_score += 1; _trigger_goal_celebration("GOAL! %s SCORES!" % away_info["name"], 1)
 
 func _trigger_goal_celebration(msg: String, scoring_team: int) -> void:
