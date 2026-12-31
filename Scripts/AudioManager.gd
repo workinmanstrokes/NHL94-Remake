@@ -26,6 +26,9 @@ func play_sfx(sfx_name: String, vol: float = 1.0) -> void:
 		"whistle": f1 = 2820.0; f2 = 2960.0; dur = 0.28; noise_mix = 0.14
 		"goal_horn": f1 = 138.6; f2 = 207.6; dur = 0.38; noise_mix = 0.18
 		"organ_charge": f1 = 261.6; f2 = 392.0; dur = 0.28; noise_mix = 0.0
+		"unstoppable_start": f1 = 78.0; f2 = 156.0; dur = 0.38; noise_mix = 0.22
+		"unstoppable_warn": f1 = 440.0; f2 = 330.0; dur = 0.12; noise_mix = 0.05
+		"unstoppable_end": f1 = 196.0; f2 = 98.0; dur = 0.24; noise_mix = 0.12
 	var frames = int(gen.mix_rate * dur)
 	for i in range(frames):
 		var t = float(i) / gen.mix_rate

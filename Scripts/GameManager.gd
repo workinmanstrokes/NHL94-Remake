@@ -20,6 +20,21 @@ var home_data: Dictionary = {}; var away_data: Dictionary = {}
 var home_abbr: String = "HOM"; var away_abbr: String = "AWY"; var home_name: String = "HOME"; var away_name: String = "AWAY"
 var rage_meter: float = 1.0; var gore_bits: Array = []; var frozen_bones: Array = []
 
+# --- Unstoppable power-up: every number worth tuning lives here ---
+const UNSTOPPABLE: Dictionary = {
+	"duration": 5.0,          # seconds of play time
+	"speed_mult": 1.25,
+	"speed_cap": 1.45,        # most that Rage + Unstoppable can add up to
+	"turn_accel": 0.80,       # below 1.0 = wider turns while active
+	"plow_radius": 38.0, "plow_stun": 0.90, "plow_force": 560.0,
+	"warn_time": 1.0,         # blink for this long before it ends
+	"gain_check": 0.10, "gain_goal": 0.35, "gain_shot": 0.04, "gain_one_timer": 0.15, "gain_pass": 0.03,
+}
+var unstoppable_meter: float = 0.0; var unstoppable_timer: float = 0.0
+var unstoppable_hit: Dictionary = {}; var unstoppable_trail: Array = []; var unstoppable_trail_cd: float = 0.0
+var unstoppable_burst: float = 0.0; var unstoppable_burst_pos: Vector2 = Vector2.ZERO; var unstoppable_warned: bool = false
+var btn_u_rect: Rect2 = Rect2(1482, 490, 124, 124); var btn_u_touch_id: int = -1
+
 var joy_center: Vector2 = Vector2(155, 715); var joy_knob: Vector2 = Vector2(155, 715)
 var joy_touch_id: int = -1; var joy_vector: Vector2 = Vector2.ZERO
 
@@ -91,6 +106,47 @@ func spawn_gore(pos: Vector2, dir: Vector2, limb: bool, skin: Color) -> void:
 		gore_bits.append({"pos": pos + Vector2(randf_range(-5, 5), randf_range(-8, 4)), "vel": dir.rotated(randf_range(-0.9, 0.9)) * randf_range(60, 190), "life": randf_range(0.5, 1.0), "limb": false, "r": randf_range(2.0, 4.2)})
 	if limb: gore_bits.append({"pos": pos, "vel": dir.rotated(randf_range(-0.5, 0.5)) * 210.0, "life": 1.6, "limb": true, "r": 5.0, "skin": skin})
 
+func is_unstoppable_active() -> bool:
+	return unstoppable_timer > 0.0 and state == GameState.PLAY
+
+func unstoppable_blink_on() -> bool:
+	# 2.5 blinks a second, and only in the closing moments
+	return unstoppable_timer > UNSTOPPABLE["warn_time"] or fmod(unstoppable_timer, 0.4) > 0.2
+
+func add_unstoppable(amount: float) -> void:
+	if unstoppable_timer > 0.0 or unstoppable_meter >= 1.0: return
+	unstoppable_meter = min(1.0, unstoppable_meter + amount)
+	if unstoppable_meter > 0.999:
+		unstoppable_meter = 1.0; Input.vibrate_handheld(45)
+		if banner_timer <= 0.0: banner_text = "UNSTOPPABLE READY!"; banner_timer = 1.2
+
+func try_start_unstoppable() -> bool:
+	if state != GameState.PLAY or unstoppable_meter < 1.0 or unstoppable_timer > 0.0 or not active_human: return false
+	unstoppable_meter = 0.0; unstoppable_timer = UNSTOPPABLE["duration"]
+	unstoppable_hit.clear(); unstoppable_trail.clear(); unstoppable_warned = false
+	unstoppable_burst = 1.0; unstoppable_burst_pos = active_human.global_position
+	banner_text = "#%s %s IS UNSTOPPABLE!" % [active_human.jersey_num, active_human.player_name]; banner_timer = 1.3
+	AudioManager.play_sfx("unstoppable_start", 1.0); Input.vibrate_handheld(120)
+	if cam: cam.add_shake(7.0)
+	return true
+
+# Every way the power-up can finish comes through here.
+func end_unstoppable() -> void:
+	if unstoppable_timer > 0.0 and state == GameState.PLAY: AudioManager.play_sfx("unstoppable_end", 0.7)
+	unstoppable_timer = 0.0; unstoppable_hit.clear(); unstoppable_trail.clear(); unstoppable_warned = false
+
+func _update_unstoppable(delta: float) -> void:
+	if unstoppable_burst > 0.0: unstoppable_burst = max(0.0, unstoppable_burst - delta * 2.6)
+	if unstoppable_timer <= 0.0: return
+	if state != GameState.PLAY or unstoppable_timer <= delta: end_unstoppable(); return
+	unstoppable_timer -= delta
+	if unstoppable_timer <= UNSTOPPABLE["warn_time"] and not unstoppable_warned:
+		unstoppable_warned = true; AudioManager.play_sfx("unstoppable_warn", 0.6)
+	unstoppable_trail_cd -= delta
+	if unstoppable_trail_cd <= 0.0 and active_human:
+		unstoppable_trail_cd = 0.035; unstoppable_trail.push_front(active_human.global_position)
+		if unstoppable_trail.size() > 9: unstoppable_trail.pop_back()
+
 func _txt_on(c: Color) -> Color:
 	return Color(0.06, 0.07, 0.10) if c.get_luminance() > 0.5 else Color.WHITE
 
@@ -119,6 +175,7 @@ func _process(delta: float) -> void:
 		var g = gore_bits[i]
 		g["pos"] += g["vel"] * delta; g["vel"] = g["vel"].move_toward(Vector2.ZERO, 260.0 * delta); g["life"] -= delta
 		if g["life"] <= 0.0: gore_bits.remove_at(i)
+	_update_unstoppable(delta)
 	var raging = btn_c_held and rage_meter > 0.05 and state == GameState.PLAY
 	if raging: rage_meter = max(0.0, rage_meter - 0.34 * delta)
 	else: rage_meter = min(1.0, rage_meter + 0.16 * delta)
@@ -168,6 +225,7 @@ func _handle_puck_pickups_and_rules() -> void:
 	for s in get_all_skaters():
 		if not s.is_goalie and s.pickup_cooldown <= 0.0 and s.stunned_timer <= 0.0:
 			if s.global_position.distance_to(puck.global_position) < 28.0:
+				if s.is_human and s.team_id == 0 and puck.pass_in_flight and puck.last_team == 0: add_unstoppable(UNSTOPPABLE["gain_pass"])
 				puck.carrier = s; puck.is_shot_on_goal = false
 				if s.team_id == 0: _set_active_human(s)
 				return
@@ -175,7 +233,7 @@ func _handle_puck_pickups_and_rules() -> void:
 func _check_single_goal_scored() -> void:
 	if abs(puck.global_position.y) < 52.0:
 		if puck.global_position.x > 990.0 and puck.global_position.x < 1048.0:
-			home_score += 1; _trigger_goal_celebration("GOAL! %s SCORE!" % home_name, 0)
+			home_score += 1; add_unstoppable(UNSTOPPABLE["gain_goal"]); _trigger_goal_celebration("GOAL! %s SCORE!" % home_name, 0)
 		elif puck.global_position.x < -990.0 and puck.global_position.x > -1048.0:
 			away_score += 1; _trigger_goal_celebration("GOAL! %s SCORE!" % away_name, 1)
 
@@ -238,6 +296,7 @@ func execute_shot(shooter: CharacterBody2D, charge_ratio: float, is_one_timer: b
 	var final_spd = (740.0 + shooter.stat_sht * 78.0) * clamp(charge_ratio, 0.58, 1.0) * (1.28 if is_one_timer else 1.0)
 	shooter.pickup_cooldown = 0.35; shooter.is_charging_shot = false; shooter.shot_charge = 0.0; shooter.shoot_anim_timer = 0.26
 	puck.launch(shot_dir, final_spd, false, shooter.team_id, true)
+	if shooter.is_human: add_unstoppable(UNSTOPPABLE["gain_one_timer"] if is_one_timer else UNSTOPPABLE["gain_shot"])
 	if shooter.team_id == 0: home_sog += 1
 	else: away_sog += 1
 	if is_one_timer or charge_ratio > 0.8: trigger_hit_feedback(0.04, 8.5)
@@ -246,6 +305,7 @@ func execute_shot(shooter: CharacterBody2D, charge_ratio: float, is_one_timer: b
 func _input(event: InputEvent) -> void:
 	if state == GameState.GAME_OVER and event is InputEventScreenTouch and event.pressed:
 		home_score = 0; away_score = 0; home_sog = 0; away_sog = 0; period = 1; period_clock = 120.0
+		end_unstoppable(); unstoppable_meter = 0.0
 		_enter_faceoff(Vector2.ZERO, "NEW GAME FACEOFF!"); return
 	if event is InputEventScreenTouch:
 		var pos = event.position
@@ -254,6 +314,8 @@ func _input(event: InputEvent) -> void:
 			elif btn_a_rect.has_point(pos): _on_button_a_pressed()
 			elif btn_b_rect.has_point(pos): btn_b_held = true; _on_button_b_pressed()
 			elif btn_c_rect.has_point(pos): btn_c_held = true; Input.vibrate_handheld(15)
+			elif btn_u_rect.has_point(pos): btn_u_touch_id = event.index; try_start_unstoppable()
+		elif event.index == btn_u_touch_id: btn_u_touch_id = -1  # lifting this finger must not release a shot being charged
 		else:
 			if event.index == joy_touch_id: joy_touch_id = -1; joy_knob = joy_center; joy_vector = Vector2.ZERO
 			if btn_b_held and not btn_a_rect.has_point(pos) and not btn_c_rect.has_point(pos): btn_b_held = false; _on_button_b_released()
@@ -335,6 +397,12 @@ func _draw() -> void:
 			var bd = Vector2.from_angle(b["ang"]) * 15.0
 			draw_line(bp - bd, bp + bd, bcol, 3.0); draw_circle(bp - bd, 3.6, bcol); draw_circle(bp + bd, 3.6, bcol)
 	for sc in skate_scratches: draw_line(sc["p1"], sc["p1"] + sc["dir"], Color(0.76, 0.87, 0.95, 0.55), 1.6)
+	if is_unstoppable_active():
+		for i in range(unstoppable_trail.size()):
+			var k = 1.0 - float(i) / unstoppable_trail.size()
+			draw_circle(unstoppable_trail[i] + Vector2(0, 2), 7.0 + 11.0 * k, Color(1.0, 0.42, 0.05, 0.34 * k))
+	if unstoppable_burst > 0.0:
+		draw_arc(unstoppable_burst_pos, 24.0 + (1.0 - unstoppable_burst) * 130.0, 0, TAU, 40, Color(1.0, 0.55, 0.08, unstoppable_burst * 0.9), 3.0 + 9.0 * unstoppable_burst)
 	for sp in ice_sprays: draw_circle(sp["pos"], 3.2, Color(1.0, 1.0, 1.0, sp["life"] * 2.5))
 	for g in gore_bits:
 		if g["limb"]: draw_rect(Rect2(g["pos"] + Vector2(-5, -2), Vector2(10, 4)), g["skin"], true)
@@ -423,10 +491,32 @@ func _draw_hud() -> void:
 	_draw_arcade_btn(btn_a_rect, Color(0.08, 0.60, 0.25, 0.72), lbl_a, font)
 	_draw_arcade_btn(btn_b_rect, Color(0.85, 0.16, 0.14, 0.72), lbl_b, font)
 	_draw_arcade_btn(btn_c_rect, Color(0.50, 0.10, 0.60, 0.72), "RAGE", font)
+	_draw_unstoppable_btn(font)
 	var rb = Rect2(btn_c_rect.position.x + 6, btn_c_rect.position.y - 18, btn_c_rect.size.x - 12, 10)
 	hud_drawer.draw_rect(rb, Color(0, 0, 0, 0.6), true)
 	hud_drawer.draw_rect(Rect2(rb.position, Vector2(rb.size.x * rage_meter, rb.size.y)), Color(0.95, 0.2, 0.25), true)
 	hud_drawer.draw_rect(rb, Color(1, 1, 1, 0.7), false, 2.0)
+
+func _draw_unstoppable_btn(font: Font) -> void:
+	var c = btn_u_rect.get_center(); var r = btn_u_rect.size.x * 0.47
+	var active = is_unstoppable_active(); var ready_now = unstoppable_meter >= 1.0 and not active
+	var fill = unstoppable_timer / UNSTOPPABLE["duration"] if active else unstoppable_meter
+	var pulse = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.008)
+	if ready_now: hud_drawer.draw_circle(c, r + 5.0 + 6.0 * pulse, Color(1.0, 0.62, 0.10, 0.38))
+	hud_drawer.draw_circle(c, r, Color(0.90, 0.40, 0.04, 0.88) if (ready_now or active) else Color(0.16, 0.12, 0.10, 0.62))
+	hud_drawer.draw_arc(c, r - 3.0, 0, TAU, 32, Color(0, 0, 0, 0.55), 9.0)
+	if fill > 0.005 and (not active or unstoppable_blink_on()):
+		hud_drawer.draw_arc(c, r - 3.0, -PI * 0.5, -PI * 0.5 + TAU * fill, 40, Color(1.0, 0.86, 0.25), 7.0)
+	# horned skull icon
+	var ink = Color(1, 1, 1, 0.98) if (ready_now or active) else Color(1, 1, 1, 0.42)
+	var s = c + Vector2(0, -13)
+	hud_drawer.draw_colored_polygon(PackedVector2Array([s + Vector2(-10, -4), s + Vector2(-27, -17), s + Vector2(-20, 5), s + Vector2(-9, 6)]), ink)
+	hud_drawer.draw_colored_polygon(PackedVector2Array([s + Vector2(10, -4), s + Vector2(27, -17), s + Vector2(20, 5), s + Vector2(9, 6)]), ink)
+	hud_drawer.draw_circle(s, 12.0, ink); hud_drawer.draw_rect(Rect2(s + Vector2(-7, 7), Vector2(14, 9)), ink, true)
+	hud_drawer.draw_circle(s + Vector2(-4.5, 0), 3.2, Color(0.12, 0.06, 0.04)); hud_drawer.draw_circle(s + Vector2(4.5, 0), 3.2, Color(0.12, 0.06, 0.04))
+	var label = "%.1f" % unstoppable_timer if active else ("SMASH!" if ready_now else "%d%%" % int(unstoppable_meter * 100.0))
+	hud_drawer.draw_string(font, Vector2(btn_u_rect.position.x + 1, c.y + 29), label, HORIZONTAL_ALIGNMENT_CENTER, btn_u_rect.size.x, 20, Color(0, 0, 0, 0.75))
+	hud_drawer.draw_string(font, Vector2(btn_u_rect.position.x, c.y + 28), label, HORIZONTAL_ALIGNMENT_CENTER, btn_u_rect.size.x, 20, Color.WHITE)
 
 func _draw_arcade_btn(r: Rect2, col: Color, text: String, font: Font) -> void:
 	var c = r.position + r.size * 0.5
