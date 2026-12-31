@@ -8,6 +8,7 @@ var next_player_idx: int = 0
 func _ready() -> void:
 	for i in range(POOL_SIZE):
 		var player = AudioStreamPlayer.new()
+		player.name = "Sfx%d" % (i + 1)
 		add_child(player)
 		sfx_pool.append(player)
 
