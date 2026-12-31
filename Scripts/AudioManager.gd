@@ -1,20 +1,35 @@
 extends Node
 
-var sfx_player: AudioStreamPlayer
+const POOL_SIZE: int = 6
+
+var sfx_pool: Array[AudioStreamPlayer] = []
+var next_player_idx: int = 0
 
 func _ready() -> void:
-	sfx_player = AudioStreamPlayer.new()
-	add_child(sfx_player)
+	for i in range(POOL_SIZE):
+		var player = AudioStreamPlayer.new()
+		add_child(player)
+		sfx_pool.append(player)
 
 func _exit_tree() -> void:
-	if sfx_player:
-		sfx_player.stop()
-		sfx_player.stream = null
+	for player in sfx_pool:
+		if player:
+			player.stop()
+			player.stream = null
+
+func _get_sfx_player() -> AudioStreamPlayer:
+	for player in sfx_pool:
+		if not player.playing:
+			return player
+	var player = sfx_pool[next_player_idx]
+	next_player_idx = (next_player_idx + 1) % sfx_pool.size()
+	return player
 
 func play_sfx(sfx_name: String, vol: float = 1.0) -> void:
 	# Headless runs use the Dummy audio driver, which does not drain AudioStreamPlayback refs on exit.
 	if AudioServer.get_driver_name() == "Dummy":
 		return
+	var sfx_player := _get_sfx_player()
 	var gen = AudioStreamGenerator.new()
 	gen.mix_rate = 22050.0
 	gen.buffer_length = 0.4
