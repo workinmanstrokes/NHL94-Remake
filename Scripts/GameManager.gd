@@ -4,6 +4,10 @@ const Layout = preload("res://Scripts/MenuLayout.gd")
 const Logo = preload("res://Scripts/IceLogo.gd")
 const MenuScript = preload("res://Scripts/MenuController.gd")
 const GamepadScript = preload("res://Scripts/GamepadManager.gd")
+const View3DScript = preload("res://Scripts/View3D.gd")
+
+# false brings the flat 2D picture back; the match itself is the same.
+const USE_3D := true
 
 # v3.2 feel tuning. Values marked "v3.1" are the shipped v3.1 numbers;
 # change a value only after a live keyboard playtest and log before/after
@@ -83,6 +87,7 @@ var b_pointer: int = -99
 var c_pointer: int = -99
 var hud_layer: CanvasLayer
 var hud_drawer: Control
+var view3d: Node3D = null
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -100,6 +105,12 @@ func _ready() -> void:
 	cam.game_mgr = self
 	cam.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(cam)
+	if USE_3D:
+		y_sort_layer.visible = false
+		view3d = View3DScript.new()
+		view3d.name = "View3D"
+		add_child(view3d)
+		view3d.setup(self)
 	_build_hud()
 	menu = MenuScript.new()
 	menu.name = "Menu"
@@ -690,6 +701,8 @@ func _refresh_layout() -> void:
 		joy_knob = joy_center
 
 func _draw() -> void:
+	if view3d:
+		return
 	var font = ThemeDB.fallback_font
 	draw_rect(Rect2(-1320, -640, 2640, 1280), Color(0.10, 0.11, 0.16), true)
 	for cx in range(-1140, 1140, 32):
@@ -761,6 +774,8 @@ func _draw_hud() -> void:
 		return
 	if goal_flash_alpha > 0.01:
 		hud_drawer.draw_rect(Rect2(Vector2.ZERO, vp), Color(1.0, 0.2, 0.2, goal_flash_alpha * 0.45), true)
+	if view3d:
+		view3d.draw_overlay(hud_drawer)
 	var board := Rect2((vp.x - 940.0) * 0.5, 14, 940, 82)
 	var home_col := Color(str(home_info.get("primary", "#5E6EF2")))
 	var away_col := Color(str(away_info.get("primary", "#D4653E")))
@@ -837,6 +852,10 @@ func _self_test() -> void:
 		return
 	if not _ok(home_skaters.size() == 6 and away_skaters.size() == 6, "roster size"):
 		return
+	if USE_3D:
+		view3d._process(0.016)
+		if not _ok(view3d.visible and view3d.zombies.size() == 12, "3d view follows both clubs"):
+			return
 	if not _ok(home_skaters[0].player_name == "VOSS" and str(home_skaters[0].jersey_num) == "21", "home center"):
 		return
 	if not _ok(away_skaters[0].player_name == "MARLOW", "away center"):

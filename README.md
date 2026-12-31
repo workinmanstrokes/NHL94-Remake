@@ -9,6 +9,25 @@ grade C — "a promising shell, not a proven '94") in priority order. What
 changed, what is still only a checklist, and what was cut is all listed below
 — nothing here claims a live test that has not happened yet.
 
+
+## Branch `zombie-3d`: the match in 3D
+
+**Status: written without a Godot engine at hand. Not run, not exported yet.**
+
+The 2D match still owns rules, physics, AI, input and sound. A new layer only
+draws it, so both pictures play the same:
+
+- `Scripts/View3D.gd`: rink, camera, lights, crowd, graveyard, markers, effects
+- `Scripts/Zombie3D.gd`: a jointed zombie skater in club colours, posed from the
+  2D skater (stride, shot wind-up, check, knock-down, goalie saves, cheering)
+- `Scripts/IceSheet.gd`: the ice, painted once into a texture
+- `USE_3D` in `Scripts/GameManager.gd`: `false` brings the 2D picture back
+
+Everything is built in code. `models/MODELS.md` lists free models that replace
+the simple graveyard shapes when their files are saved there.
+
+To check first: `--self-test`, `Tests/audit.gd`, then frame rate on a phone.
+
 ## What v3.2 changed
 
 - **Real gamepad support (fixes 1, 7, 13).** v3.1 shipped a gamepad control
