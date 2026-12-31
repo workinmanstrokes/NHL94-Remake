@@ -90,16 +90,19 @@ func _ready() -> void:
 		skate_scratches.append({"p1": Vector2(randf_range(-940, 940), randf_range(-380, 380)), "dir": Vector2.from_angle(randf_range(0, TAU)) * randf_range(22, 55)})
 	_build_rink_collision()
 	y_sort_layer = Node2D.new()
+	y_sort_layer.name = "Rink"
 	y_sort_layer.y_sort_enabled = true
 	y_sort_layer.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(y_sort_layer)
 	cam = Camera2D.new()
+	cam.name = "Camera"
 	cam.set_script(load("res://Scripts/OverheadCamera.gd"))
 	cam.game_mgr = self
 	cam.process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_child(cam)
 	_build_hud()
 	menu = MenuScript.new()
+	menu.name = "Menu"
 	add_child(menu)
 	gamepad = GamepadScript.new()
 	_load_roster()
@@ -221,13 +224,13 @@ func _discard(node: Node) -> void:
 		node.queue_free()
 
 func _build_rink_collision() -> void:
-	var boards = StaticBody2D.new(); boards.collision_layer = 1; boards.add_to_group("Boards"); add_child(boards)
+	var boards = StaticBody2D.new(); boards.name = "Boards"; boards.collision_layer = 1; boards.add_to_group("Boards"); add_child(boards)
 	for r in [Rect2(-1140, -480, 2280, 40), Rect2(-1140, 440, 2280, 40), Rect2(-1140, -480, 40, 960), Rect2(1100, -480, 40, 960)]:
-		var c = CollisionShape2D.new(); var s = RectangleShape2D.new(); s.size = r.size; c.shape = s; c.position = r.position + r.size * 0.5; boards.add_child(c)
-	var posts = StaticBody2D.new(); posts.collision_layer = 1; posts.add_to_group("GoalPosts"); add_child(posts)
+		var c = CollisionShape2D.new(); var s = RectangleShape2D.new(); s.size = r.size; c.shape = s; c.position = r.position + r.size * 0.5; boards.add_child(c, true)
+	var posts = StaticBody2D.new(); posts.name = "GoalPosts"; posts.collision_layer = 1; posts.add_to_group("GoalPosts"); add_child(posts)
 	for gp in [Vector2(-990, -54), Vector2(-990, 54), Vector2(990, -54), Vector2(990, 54)]:
-		var pc = CollisionShape2D.new(); var ps = CircleShape2D.new(); ps.radius = 6.5; pc.shape = ps; pc.position = gp; posts.add_child(pc)
-	var nets = StaticBody2D.new(); nets.collision_layer = 1; nets.add_to_group("GoalNets"); add_child(nets)
+		var pc = CollisionShape2D.new(); var ps = CircleShape2D.new(); ps.radius = 6.5; pc.shape = ps; pc.position = gp; posts.add_child(pc, true)
+	var nets = StaticBody2D.new(); nets.name = "GoalNets"; nets.collision_layer = 1; nets.add_to_group("GoalNets"); add_child(nets)
 	for side in [-1.0, 1.0]:
 		var post_center = Vector2(side * 990.0, 0.0)
 		var p_top = post_center + Vector2(0.0, -54.0)
@@ -235,13 +238,14 @@ func _build_rink_collision() -> void:
 		var b_top = post_center + Vector2(side * 46.0, -42.0)
 		var b_bot = post_center + Vector2(side * 46.0, 42.0)
 		for seg in [[p_top, b_top], [b_top, b_bot], [b_bot, p_bot]]:
-			var nc = CollisionShape2D.new(); var ns = SegmentShape2D.new(); ns.a = seg[0]; ns.b = seg[1]; nc.shape = ns; nets.add_child(nc)
+			var nc = CollisionShape2D.new(); var ns = SegmentShape2D.new(); ns.a = seg[0]; ns.b = seg[1]; nc.shape = ns; nets.add_child(nc, true)
 
 func _spawn_puck_and_teams() -> void:
 	puck = CharacterBody2D.new()
+	puck.name = "Puck"
 	puck.set_script(load("res://Scripts/Puck.gd"))
 	puck.game_mgr = self
-	var pc = CollisionShape2D.new(); var ps = CircleShape2D.new(); ps.radius = 6.0; pc.shape = ps; puck.add_child(pc); y_sort_layer.add_child(puck)
+	var pc = CollisionShape2D.new(); var ps = CircleShape2D.new(); ps.radius = 6.0; pc.shape = ps; puck.add_child(pc, true); y_sort_layer.add_child(puck)
 	for p in home_info["players"]:
 		home_skaters.append(_create_skater(p, 0, Color(home_info["primary"]), Color(home_info["secondary"]), Color(home_info["trim"])))
 	for p in away_info["players"]:
@@ -250,7 +254,8 @@ func _spawn_puck_and_teams() -> void:
 
 func _create_skater(p_data: Dictionary, t_id: int, p_col: Color, s_col: Color, tr_col: Color) -> CharacterBody2D:
 	var s = CharacterBody2D.new(); s.set_script(load("res://Scripts/Skater.gd")); s.setup_stats(p_data, t_id, p_col, s_col, tr_col, self)
-	var c = CollisionShape2D.new(); var sh = CircleShape2D.new(); sh.radius = 13.0; c.shape = sh; s.add_child(c); y_sort_layer.add_child(s)
+	s.name = ("Home" if t_id == 0 else "Away") + str(p_data.get("role", "Skater"))
+	var c = CollisionShape2D.new(); var sh = CircleShape2D.new(); sh.radius = 13.0; c.shape = sh; s.add_child(c, true); y_sort_layer.add_child(s, true)
 	return s
 
 func _set_active_human(skater: CharacterBody2D) -> void:
@@ -660,9 +665,11 @@ func get_all_skaters() -> Array:
 
 func _build_hud() -> void:
 	hud_layer = CanvasLayer.new()
+	hud_layer.name = "HudLayer"
 	hud_layer.process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(hud_layer)
 	hud_drawer = Control.new()
+	hud_drawer.name = "Hud"
 	hud_drawer.set_anchors_preset(Control.PRESET_FULL_RECT)
 	hud_drawer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud_drawer.draw.connect(_draw_hud)
