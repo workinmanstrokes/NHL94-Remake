@@ -6,7 +6,15 @@ func _ready() -> void:
 	sfx_player = AudioStreamPlayer.new()
 	add_child(sfx_player)
 
+func _exit_tree() -> void:
+	if sfx_player:
+		sfx_player.stop()
+		sfx_player.stream = null
+
 func play_sfx(sfx_name: String, vol: float = 1.0) -> void:
+	# Headless runs use the Dummy audio driver, which does not drain AudioStreamPlayback refs on exit.
+	if AudioServer.get_driver_name() == "Dummy":
+		return
 	var gen = AudioStreamGenerator.new()
 	gen.mix_rate = 22050.0
 	gen.buffer_length = 0.4
