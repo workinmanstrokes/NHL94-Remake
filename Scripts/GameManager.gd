@@ -23,6 +23,8 @@ var rage_meter: float = 1.0; var gore_bits: Array = []; var frozen_bones: Array 
 # --- Unstoppable power-up: every number worth tuning lives here ---
 const UNSTOPPABLE: Dictionary = {
 	"duration": 5.0,          # seconds of play time
+	"smash_bonus": 0.3,       # extra seconds for each opponent knocked aside
+	"grave_speed": 1.20,      # Grave Breaker: a shot while active hits harder, then uses up the power
 	"speed_mult": 1.25,
 	"speed_cap": 1.45,        # most that Rage + Unstoppable can add up to
 	"turn_accel": 0.80,       # below 1.0 = wider turns while active
@@ -30,10 +32,19 @@ const UNSTOPPABLE: Dictionary = {
 	"warn_time": 1.0,         # blink for this long before it ends
 	"gain_check": 0.10, "gain_goal": 0.35, "gain_shot": 0.04, "gain_one_timer": 0.15, "gain_pass": 0.03,
 }
+# The other team can build one too. It fills over time, when you hit them and when you score.
+const RIVAL: Dictionary = {"duration": 3.5, "fill_seconds": 95.0, "gain_hit": 0.05, "gain_conceded": 0.20, "speed": 1.06, "catch_up": 0.03, "catch_up_max": 0.15}
+const GOALIE: Dictionary = {
+	"base_save": 0.97, "power": 0.20, "corner": 0.17, "close": 0.09, "far": 0.06, "one_timer": 0.18, "grave": 0.40,
+	"poke_reach": 50.0, "poke_chance": 0.70,
+}
+var rival_meter: float = 0.0; var rival_timer: float = 0.0; var rival_skater: CharacterBody2D = null; var rival_hit: Dictionary = {}
+var smash_text: String = ""; var smash_timer: float = 0.0; var smash_pos: Vector2 = Vector2.ZERO
+var splats: Array = []; var tombstones: Array = []; var btn_touch: Dictionary = {}
 var unstoppable_meter: float = 0.0; var unstoppable_timer: float = 0.0
 var unstoppable_hit: Dictionary = {}; var unstoppable_trail: Array = []; var unstoppable_trail_cd: float = 0.0
 var unstoppable_burst: float = 0.0; var unstoppable_burst_pos: Vector2 = Vector2.ZERO; var unstoppable_warned: bool = false
-var btn_u_rect: Rect2 = Rect2(1482, 490, 124, 124); var btn_u_touch_id: int = -1
+var btn_u_rect: Rect2 = Rect2(1482, 490, 124, 124)
 
 var joy_center: Vector2 = Vector2(155, 715); var joy_knob: Vector2 = Vector2(155, 715)
 var joy_touch_id: int = -1; var joy_vector: Vector2 = Vector2.ZERO
@@ -50,6 +61,8 @@ func _ready() -> void:
 		skate_scratches.append({"p1": Vector2(randf_range(-940, 940), randf_range(-380, 380)), "dir": Vector2.from_angle(randf_range(0, TAU)) * randf_range(22, 55)})
 	for i in range(20):
 		frozen_bones.append({"p": Vector2(randf_range(-1000, 1000), randf_range(-390, 390)), "ang": randf_range(0, TAU), "skull": i % 4 == 0})
+	for i in range(26):
+		tombstones.append({"p": Vector2(randf_range(-1450, 1450), (-545.0 if i % 2 == 0 else 545.0) + randf_range(-25, 45)) if i < 14 else Vector2((-1.0 if i % 2 == 0 else 1.0) * randf_range(1190, 1420), randf_range(-420, 420)), "h": randf_range(34, 54)})
 	_build_rink_collision()
 	y_sort_layer = Node2D.new(); y_sort_layer.y_sort_enabled = true; add_child(y_sort_layer)
 	_spawn_puck_and_teams()
@@ -109,9 +122,58 @@ func spawn_gore(pos: Vector2, dir: Vector2, limb: bool, skin: Color) -> void:
 func is_unstoppable_active() -> bool:
 	return unstoppable_timer > 0.0 and state == GameState.PLAY
 
+func is_rival_unstoppable(s: Node2D) -> bool:
+	return rival_timer > 0.0 and s == rival_skater and state == GameState.PLAY
+
+# Rivals skate a little harder when they trail, so a big lead still has to be defended.
+func rival_effort() -> float:
+	return RIVAL["speed"] + clampf((home_score - away_score) * RIVAL["catch_up"], 0.0, RIVAL["catch_up_max"])
+
+func has_open_mate(s: CharacterBody2D) -> bool:
+	var mate = _find_best_pass_target(s)
+	if mate == null or s.facing_dir.dot((mate.global_position - s.global_position).normalized()) < 0.2: return false
+	for o in get_all_skaters():
+		if o.team_id != s.team_id and not o.is_goalie and o.global_position.distance_to(mate.global_position) < 90.0: return false
+	return true
+
+func start_rival(s: CharacterBody2D) -> void:
+	rival_skater = s; rival_timer = RIVAL["duration"]; rival_meter = 0.0; rival_hit.clear()
+	banner_text = "LOOK OUT! #%s %s IS UNSTOPPABLE!" % [s.jersey_num, s.player_name]; banner_timer = 1.6
+	AudioManager.play_sfx("rival_start", 1.0); Input.vibrate_handheld(90)
+
+func end_rival() -> void:
+	rival_timer = 0.0; rival_skater = null; rival_hit.clear()
+
+func _update_rival(delta: float) -> void:
+	if state != GameState.PLAY: end_rival(); return
+	if rival_timer > 0.0:
+		rival_timer -= delta
+		if rival_timer <= 0.0: end_rival()
+		return
+	rival_meter = min(1.0, rival_meter + delta / RIVAL["fill_seconds"])
+	if rival_meter >= 1.0 and puck.carrier and puck.carrier.team_id == 1 and not puck.carrier.is_goalie: start_rival(puck.carrier)
+
+# When the two meet, yours wins.
+func on_unstoppable_clash(rival: CharacterBody2D) -> void:
+	end_rival(); unstoppable_hit[rival] = true; rival.stunned_timer = 1.3
+	rival.velocity = (rival.global_position - active_human.global_position).normalized() * 600.0
+	if puck.carrier == rival: puck.carrier = active_human; rival.pickup_cooldown = 0.9
+	banner_text = "POWER CLASH! RIVAL SHATTERED!"; banner_timer = 1.4
+	spawn_gore(rival.global_position, active_human.facing_dir, true, rival.skin_color)
+	unstoppable_burst = 1.0; unstoppable_burst_pos = rival.global_position
+	AudioManager.play_sfx("board_crack", 1.0); trigger_hit_feedback(0.08, 14.0); Input.vibrate_handheld(150)
+
+func on_unstoppable_smash(pos: Vector2) -> void:
+	unstoppable_timer += UNSTOPPABLE["smash_bonus"]; rival_meter = min(1.0, rival_meter + RIVAL["gain_hit"])
+	var n = unstoppable_hit.size(); smash_pos = pos; smash_timer = 0.9
+	smash_text = "SMASH!" if n == 1 else ("SMASH x%d" % n if n < 5 else "TOTAL CARNAGE!")
+
+func blink_on(t: float) -> bool:
+	return t > UNSTOPPABLE["warn_time"] or fmod(t, 0.4) > 0.2
+
 func unstoppable_blink_on() -> bool:
 	# 2.5 blinks a second, and only in the closing moments
-	return unstoppable_timer > UNSTOPPABLE["warn_time"] or fmod(unstoppable_timer, 0.4) > 0.2
+	return blink_on(unstoppable_timer)
 
 func add_unstoppable(amount: float) -> void:
 	if unstoppable_timer > 0.0 or unstoppable_meter >= 1.0: return
@@ -136,6 +198,7 @@ func end_unstoppable() -> void:
 	unstoppable_timer = 0.0; unstoppable_hit.clear(); unstoppable_trail.clear(); unstoppable_warned = false
 
 func _update_unstoppable(delta: float) -> void:
+	if smash_timer > 0.0: smash_timer -= delta; smash_pos.y -= 45.0 * delta
 	if unstoppable_burst > 0.0: unstoppable_burst = max(0.0, unstoppable_burst - delta * 2.6)
 	if unstoppable_timer <= 0.0: return
 	if state != GameState.PLAY or unstoppable_timer <= delta: end_unstoppable(); return
@@ -174,8 +237,13 @@ func _process(delta: float) -> void:
 	for i in range(gore_bits.size() - 1, -1, -1):
 		var g = gore_bits[i]
 		g["pos"] += g["vel"] * delta; g["vel"] = g["vel"].move_toward(Vector2.ZERO, 260.0 * delta); g["life"] -= delta
-		if g["life"] <= 0.0: gore_bits.remove_at(i)
-	_update_unstoppable(delta)
+		if g["life"] <= 0.0:
+			if not g["limb"] and splats.size() < 40: splats.append({"pos": g["pos"], "r": g["r"] * 1.7, "life": 9.0})
+			gore_bits.remove_at(i)
+	for i in range(splats.size() - 1, -1, -1):
+		splats[i]["life"] -= delta
+		if splats[i]["life"] <= 0.0: splats.remove_at(i)
+	_update_unstoppable(delta); _update_rival(delta)
 	var raging = btn_c_held and rage_meter > 0.05 and state == GameState.PLAY
 	if raging: rage_meter = max(0.0, rage_meter - 0.34 * delta)
 	else: rage_meter = min(1.0, rage_meter + 0.16 * delta)
@@ -233,12 +301,13 @@ func _handle_puck_pickups_and_rules() -> void:
 func _check_single_goal_scored() -> void:
 	if abs(puck.global_position.y) < 52.0:
 		if puck.global_position.x > 990.0 and puck.global_position.x < 1048.0:
-			home_score += 1; add_unstoppable(UNSTOPPABLE["gain_goal"]); _trigger_goal_celebration("GOAL! %s SCORE!" % home_name, 0)
+			home_score += 1; add_unstoppable(UNSTOPPABLE["gain_goal"]); rival_meter = min(1.0, rival_meter + RIVAL["gain_conceded"]); _trigger_goal_celebration("GOAL! %s SCORE!" % home_name, 0)
 		elif puck.global_position.x < -990.0 and puck.global_position.x > -1048.0:
 			away_score += 1; _trigger_goal_celebration("GOAL! %s SCORE!" % away_name, 1)
 
 func _trigger_goal_celebration(msg: String, scoring_team: int) -> void:
 	state = GameState.GOAL_CELEBRATION; state_timer = 3.8; last_scoring_team = scoring_team
+	for i in range(4): spawn_gore(puck.global_position, Vector2.from_angle(randf_range(0, TAU)), false, Color.WHITE)
 	goal_flash_alpha = 0.65; banner_text = msg; banner_timer = 3.8; puck.carrier = null; puck.velocity = Vector2.ZERO
 	if cam: cam.add_shake(16.0)
 	if powerplay_team == scoring_team: powerplay_team = -1; powerplay_clock = 0.0
@@ -295,7 +364,12 @@ func execute_shot(shooter: CharacterBody2D, charge_ratio: float, is_one_timer: b
 	var shot_dir = (Vector2(target_x, corner_y + randf_range(-spread, spread)) - puck.global_position).normalized()
 	var final_spd = (740.0 + shooter.stat_sht * 78.0) * clamp(charge_ratio, 0.58, 1.0) * (1.28 if is_one_timer else 1.0)
 	shooter.pickup_cooldown = 0.35; shooter.is_charging_shot = false; shooter.shot_charge = 0.0; shooter.shoot_anim_timer = 0.26
-	puck.launch(shot_dir, final_spd, false, shooter.team_id, true)
+	var grave = shooter.is_human and shooter.is_unstoppable()
+	puck.launch(shot_dir, final_spd * (UNSTOPPABLE["grave_speed"] if grave else 1.0), false, shooter.team_id, true)
+	puck.is_one_timer = is_one_timer; puck.is_grave = grave
+	if grave:
+		unstoppable_burst = 1.0; unstoppable_burst_pos = shooter.global_position
+		end_unstoppable(); banner_text = "GRAVE BREAKER!"; banner_timer = 1.1; trigger_hit_feedback(0.06, 12.0)
 	if shooter.is_human: add_unstoppable(UNSTOPPABLE["gain_one_timer"] if is_one_timer else UNSTOPPABLE["gain_shot"])
 	if shooter.team_id == 0: home_sog += 1
 	else: away_sog += 1
@@ -305,21 +379,21 @@ func execute_shot(shooter: CharacterBody2D, charge_ratio: float, is_one_timer: b
 func _input(event: InputEvent) -> void:
 	if state == GameState.GAME_OVER and event is InputEventScreenTouch and event.pressed:
 		home_score = 0; away_score = 0; home_sog = 0; away_sog = 0; period = 1; period_clock = 120.0
-		end_unstoppable(); unstoppable_meter = 0.0
+		end_unstoppable(); unstoppable_meter = 0.0; end_rival(); rival_meter = 0.0; splats.clear()
 		_enter_faceoff(Vector2.ZERO, "NEW GAME FACEOFF!"); return
 	if event is InputEventScreenTouch:
 		var pos = event.position
 		if event.pressed:
 			if pos.distance_to(joy_center) < 195.0: joy_touch_id = event.index; _update_joystick(pos)
 			elif btn_a_rect.has_point(pos): _on_button_a_pressed()
-			elif btn_b_rect.has_point(pos): btn_b_held = true; _on_button_b_pressed()
-			elif btn_c_rect.has_point(pos): btn_c_held = true; Input.vibrate_handheld(15)
-			elif btn_u_rect.has_point(pos): btn_u_touch_id = event.index; try_start_unstoppable()
-		elif event.index == btn_u_touch_id: btn_u_touch_id = -1  # lifting this finger must not release a shot being charged
-		else:
+			elif btn_b_rect.has_point(pos): btn_touch[event.index] = "b"; btn_b_held = true; _on_button_b_pressed()
+			elif btn_c_rect.has_point(pos): btn_touch[event.index] = "c"; btn_c_held = true; Input.vibrate_handheld(15)
+			elif btn_u_rect.has_point(pos): try_start_unstoppable()
+		else:  # each finger only lets go of the button it pressed, wherever it is lifted
 			if event.index == joy_touch_id: joy_touch_id = -1; joy_knob = joy_center; joy_vector = Vector2.ZERO
-			if btn_b_held and not btn_a_rect.has_point(pos) and not btn_c_rect.has_point(pos): btn_b_held = false; _on_button_b_released()
-			if btn_c_held and btn_c_rect.has_point(pos): btn_c_held = false
+			var held = btn_touch.get(event.index, ""); btn_touch.erase(event.index)
+			if held == "b": btn_b_held = false; _on_button_b_released()
+			elif held == "c": btn_c_held = false
 	elif event is InputEventScreenDrag and event.index == joy_touch_id:
 		_update_joystick(event.position)
 
@@ -386,17 +460,22 @@ func _build_hud() -> void:
 func _draw() -> void:
 	var font = ThemeDB.fallback_font
 	var t_now = Time.get_ticks_msec() * 0.001
-	draw_rect(Rect2(-1320, -640, 2640, 1280), Color(0.04, 0.07, 0.06), true)
-	draw_rect(Rect2(-1100, -440, 2200, 880), Color(0.80, 0.91, 0.86), true)
+	draw_rect(Rect2(-1600, -760, 3200, 1520), Color(0.035, 0.06, 0.05), true)
+	for ts in tombstones:
+		var tp: Vector2 = ts["p"]; var th: float = ts["h"]
+		draw_circle(tp + Vector2(0, -th), 17.0, Color(0.20, 0.26, 0.24)); draw_rect(Rect2(tp.x - 17, tp.y - th, 34, th), Color(0.20, 0.26, 0.24), true)
+		draw_line(tp + Vector2(0, -th - 7), tp + Vector2(0, -th + 14), Color(0.09, 0.13, 0.12), 4.0); draw_line(tp + Vector2(-8, -th), tp + Vector2(8, -th), Color(0.09, 0.13, 0.12), 4.0)
+	draw_rect(Rect2(-1100, -440, 2200, 880), Color(0.42, 0.57, 0.50), true)
 	for b in frozen_bones:
-		var bp: Vector2 = b["p"]; var bcol = Color(0.45, 0.62, 0.55, 0.30)
+		var bp: Vector2 = b["p"]; var bcol = Color(0.72, 0.84, 0.76, 0.22)
 		if b["skull"]:
 			draw_circle(bp, 10.0, bcol); draw_rect(Rect2(bp.x - 6, bp.y + 6, 12, 8), bcol, true)
 			draw_circle(bp + Vector2(-4, -1), 2.6, Color(0.25, 0.4, 0.34, 0.45)); draw_circle(bp + Vector2(4, -1), 2.6, Color(0.25, 0.4, 0.34, 0.45))
 		else:
 			var bd = Vector2.from_angle(b["ang"]) * 15.0
 			draw_line(bp - bd, bp + bd, bcol, 3.0); draw_circle(bp - bd, 3.6, bcol); draw_circle(bp + bd, 3.6, bcol)
-	for sc in skate_scratches: draw_line(sc["p1"], sc["p1"] + sc["dir"], Color(0.76, 0.87, 0.95, 0.55), 1.6)
+	for sc in skate_scratches: draw_line(sc["p1"], sc["p1"] + sc["dir"], Color(0.62, 0.78, 0.70, 0.45), 1.6)
+	for sl in splats: draw_circle(sl["pos"], sl["r"], Color(0.16, 0.42, 0.08, clampf(sl["life"] / 3.0, 0.0, 0.75)))
 	if is_unstoppable_active():
 		for i in range(unstoppable_trail.size()):
 			var k = 1.0 - float(i) / unstoppable_trail.size()
@@ -432,6 +511,15 @@ func _draw() -> void:
 		draw_circle(Vector2(lamp_x, 0), 26.0 + pulse * 18.0, Color(1.0, 0.1, 0.1, 0.55 * pulse)); draw_circle(Vector2(lamp_x, 0), 10.0, Color(1.0, 0.25, 0.2))
 	if state == GameState.PLAY and pass_target_mate and is_instance_valid(pass_target_mate):
 		draw_arc(pass_target_mate.global_position + Vector2(0, 10), 22.0, 0, TAU, 20, Color(0.15, 0.95, 0.35, 0.88), 2.8)
+	if puck.carrier and is_instance_valid(puck.carrier) and state == GameState.PLAY:
+		var ap = puck.carrier.global_position + Vector2(0, -58.0 + 5.0 * sin(t_now * 6.0))
+		var acol = Color(1.0, 0.90, 0.20) if puck.carrier.team_id == 0 else Color(1.0, 0.30, 0.25)
+		draw_colored_polygon(PackedVector2Array([ap + Vector2(-14, -16), ap + Vector2(14, -16), ap + Vector2(0, 2)]), Color(0.03, 0.05, 0.04))
+		draw_colored_polygon(PackedVector2Array([ap + Vector2(-10, -14), ap + Vector2(10, -14), ap + Vector2(0, -2)]), acol)
+	if smash_timer > 0.0:
+		var sz = 34 if smash_text.length() < 12 else 44
+		draw_string_outline(font, smash_pos + Vector2(-200, -88), smash_text, HORIZONTAL_ALIGNMENT_CENTER, 400, sz, 10, Color(0.15, 0.03, 0.0, clampf(smash_timer * 2.5, 0.0, 1.0)))
+		draw_string(font, smash_pos + Vector2(-200, -88), smash_text, HORIZONTAL_ALIGNMENT_CENTER, 400, sz, Color(1.0, 0.82, 0.20, clampf(smash_timer * 2.5, 0.0, 1.0)))
 	if state == GameState.FACEOFF:
 		var ring_r = clamp((state_timer / 1.65) * 85.0, 8.0, 85.0)
 		var ring_col = Color(0.15, 0.95, 0.35, 0.95) if state_timer < 0.62 else Color(1.0, 0.85, 0.15, 0.85)
@@ -450,11 +538,11 @@ func _draw() -> void:
 		draw_circle(Vector2(zamboni_pos.x + 70, zamboni_pos.y), 9.0, Color(0.5, 1.0, 0.5, 0.8))
 
 func _draw_pro_goal_net(post_center: Vector2, dir_sign: float) -> void:
-	draw_circle(post_center, 54.0, Color(0.32, 0.72, 0.96, 0.55))
+	draw_circle(post_center, 54.0, Color(0.06, 0.26, 0.14, 0.80))
 	draw_arc(post_center, 54.0, -PI*0.5 if dir_sign < 0 else PI*0.5, PI*0.5 if dir_sign < 0 else PI*1.5, 24, Color(0.84, 0.12, 0.14, 0.85), 3.0)
 	var p_top = post_center + Vector2(0, -54); var p_bot = post_center + Vector2(0, 54)
 	var b_top = post_center + Vector2(dir_sign * 46.0, -42); var b_bot = post_center + Vector2(dir_sign * 46.0, 42)
-	draw_colored_polygon(PackedVector2Array([p_top, b_top, b_bot, p_bot]), Color(0.92, 0.95, 0.98, 0.65))
+	draw_colored_polygon(PackedVector2Array([p_top, b_top, b_bot, p_bot]), Color(0.05, 0.13, 0.08, 0.85))
 	for m in range(1, 6):
 		var t = float(m) / 6.0
 		draw_line(p_top.lerp(p_bot, t), b_top.lerp(b_bot, t), Color(0.65, 0.7, 0.75, 0.7), 1.5)
@@ -465,9 +553,11 @@ func _draw_pro_goal_net(post_center: Vector2, dir_sign: float) -> void:
 func _draw_hud() -> void:
 	var font = ThemeDB.fallback_font
 	var hc = Color(home_data["primary"]); var ac = Color(away_data["primary"])
-	if period >= 3: hud_drawer.draw_rect(Rect2(0, 0, 1920, 864), Color(0.55, 0.0, 0.08, 0.10), true)
+	var vs = hud_drawer.size
+	_draw_vignette(vs)
+	if period >= 3: hud_drawer.draw_rect(Rect2(Vector2.ZERO, vs), Color(0.55, 0.0, 0.08, 0.10), true)
 	if goal_flash_alpha > 0.01:
-		hud_drawer.draw_rect(Rect2(0, 0, 1920, 864), Color(1.0, 0.2, 0.2, goal_flash_alpha * 0.45), true)
+		hud_drawer.draw_rect(Rect2(Vector2.ZERO, vs), Color(1.0, 0.2, 0.2, goal_flash_alpha * 0.45), true)
 	hud_drawer.draw_rect(Rect2(490, 14, 940, 82), Color(0.05, 0.07, 0.12, 0.84), true)
 	hud_drawer.draw_rect(Rect2(494, 18, 250, 74), Color(hc, 0.9), true)
 	hud_drawer.draw_rect(Rect2(1176, 18, 250, 74), Color(ac, 0.9), true)
@@ -479,9 +569,9 @@ func _draw_hud() -> void:
 	if powerplay_team != -1: sub_str = "POWER PLAY (%s): %02ds  |  SHOTS: %d-%d" % [home_abbr if powerplay_team == 0 else away_abbr, int(powerplay_clock), home_sog, away_sog]
 	hud_drawer.draw_string(font, Vector2(750, 84), sub_str, HORIZONTAL_ALIGNMENT_CENTER, 420, 20, Color(0.82, 0.94, 1.0))
 	if banner_timer > 0.0 and banner_text != "":
-		hud_drawer.draw_rect(Rect2(580, 104, 760, 38), Color(0.04, 0.05, 0.09, 0.68), true)
-		hud_drawer.draw_rect(Rect2(580, 104, 760, 38), Color(1.0, 0.85, 0.2, 0.75), false, 2.0)
-		hud_drawer.draw_string(font, Vector2(590, 130), banner_text, HORIZONTAL_ALIGNMENT_CENTER, 740, 21, Color.WHITE)
+		hud_drawer.draw_rect(Rect2(580, 112, 760, 38), Color(0.04, 0.05, 0.09, 0.68), true)
+		hud_drawer.draw_rect(Rect2(580, 112, 760, 38), Color(1.0, 0.85, 0.2, 0.75), false, 2.0)
+		hud_drawer.draw_string(font, Vector2(590, 138), banner_text, HORIZONTAL_ALIGNMENT_CENTER, 740, 21, Color.WHITE)
 	hud_drawer.draw_circle(joy_center, 86.0, Color(0.04, 0.06, 0.08, 0.52))
 	hud_drawer.draw_arc(joy_center, 86.0, 0, TAU, 32, Color(0.9, 0.95, 1.0, 0.42), 3.0)
 	hud_drawer.draw_circle(joy_knob, 36.0, Color(0.55, 0.95, 0.35, 0.75))
@@ -492,10 +582,18 @@ func _draw_hud() -> void:
 	_draw_arcade_btn(btn_b_rect, Color(0.85, 0.16, 0.14, 0.72), lbl_b, font)
 	_draw_arcade_btn(btn_c_rect, Color(0.50, 0.10, 0.60, 0.72), "RAGE", font)
 	_draw_unstoppable_btn(font)
-	var rb = Rect2(btn_c_rect.position.x + 6, btn_c_rect.position.y - 18, btn_c_rect.size.x - 12, 10)
-	hud_drawer.draw_rect(rb, Color(0, 0, 0, 0.6), true)
-	hud_drawer.draw_rect(Rect2(rb.position, Vector2(rb.size.x * rage_meter, rb.size.y)), Color(0.95, 0.2, 0.25), true)
-	hud_drawer.draw_rect(rb, Color(1, 1, 1, 0.7), false, 2.0)
+	hud_drawer.draw_arc(btn_c_rect.get_center(), btn_c_rect.size.x * 0.47, -PI * 0.5, -PI * 0.5 + TAU * rage_meter, 32, Color(1.0, 0.22, 0.28), 9.0)
+	# rival meter, under the away team's score
+	hud_drawer.draw_rect(Rect2(1176, 98, 250, 7), Color(0, 0, 0, 0.6), true)
+	hud_drawer.draw_rect(Rect2(1176, 98, 250.0 * (rival_timer / RIVAL["duration"] if rival_timer > 0.0 else rival_meter), 7), Color(0.85, 0.25, 0.95), true)
+
+func _draw_vignette(vs: Vector2) -> void:
+	var d = Color(0.0, 0.03, 0.02, 0.62); var n = Color(0.0, 0.03, 0.02, 0.0); var m = Vector2(300, 170)
+	var o = [Vector2.ZERO, Vector2(vs.x, 0), vs, Vector2(0, vs.y)]
+	var i = [m, Vector2(vs.x - m.x, m.y), vs - m, Vector2(m.x, vs.y - m.y)]
+	for k in range(4):
+		var j = (k + 1) % 4
+		hud_drawer.draw_polygon(PackedVector2Array([o[k], o[j], i[j], i[k]]), PackedColorArray([d, d, n, n]))
 
 func _draw_unstoppable_btn(font: Font) -> void:
 	var c = btn_u_rect.get_center(); var r = btn_u_rect.size.x * 0.47

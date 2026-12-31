@@ -18,9 +18,9 @@ func frames(n: int) -> void:
 func reset() -> void:
 	g.end_unstoppable(); g._enter_faceoff(Vector2.ZERO, ""); g.state = g.GameState.PLAY
 	g.period_clock = 120.0; g.auto_switch_cd = 9999.0; g.hitstop_timer = 0.0; Engine.time_scale = 1.0
-	g.joy_vector = Vector2.ZERO; g.btn_c_held = false; g.unstoppable_meter = 0.0; g.powerplay_team = -1
+	g.joy_vector = Vector2.ZERO; g.btn_c_held = false; g.unstoppable_meter = 0.0; g.powerplay_team = -1; g.end_rival(); g.rival_meter = 0.0
 	for s in g.get_all_skaters():
-		s.check_timer = 0.0; s.pickup_cooldown = 0.0; s.stunned_timer = 0.0; s.velocity = Vector2.ZERO
+		s.check_timer = 0.0; s.check_recovery = 0.0; s.pickup_cooldown = 0.0; s.stunned_timer = 0.0; s.velocity = Vector2.ZERO
 		if s != g.active_human and not s.is_goalie: s.global_position = Vector2(-700, -300 + 60 * s.get_index()); s.stunned_timer = 9999.0
 	g.active_human.global_position = Vector2(0, 0); g.puck.velocity = Vector2.ZERO; g.puck.carrier = g.active_human
 
@@ -88,6 +88,22 @@ func _run() -> void:
 			await physics_frame
 			if g.state == g.GameState.GOAL_CELEBRATION: walked_in += 1; break
 	ok(walked_in == 0, "can't skate straight through the goalie (%d of 30 got in)" % walked_in)
+
+	# finisher, smash streak, rival
+	reset(); start(); g.execute_shot(h, 0.8); ok(g.puck.is_grave and g.unstoppable_timer == 0.0, "a shot while active is a Grave Breaker and uses up the power")
+	reset(); g.execute_shot(h, 0.8); var plain = g.away_skaters.filter(func(s): return s.is_goalie)[0].save_chance(g.puck); g.puck.is_grave = true
+	ok(g.away_skaters.filter(func(s): return s.is_goalie)[0].save_chance(g.puck) < plain, "Grave Breaker is harder to save")
+	reset(); start(); var five = g.away_skaters.filter(func(s): return not s.is_goalie); var before = g.unstoppable_timer
+	for s in five: s.global_position = Vector2(15, 0)
+	h._plow_opponents(); ok(g.unstoppable_hit.size() == 5 and absf(g.unstoppable_timer - before - 1.5) < 0.01, "each smash adds 0.3 s, 5 at most")
+	reset(); var rv = g.away_skaters[0]; rv.stunned_timer = 0.0; rv.global_position = Vector2(20, 0); g.puck.carrier = rv; g.start_rival(rv); rv._plow_opponents()
+	ok(rv.is_unstoppable() and h.stunned_timer > 0.0, "an unstoppable rival knocks you down")
+	reset(); rv.stunned_timer = 0.0; g.start_rival(rv); h.global_position = Vector2(0, 0); rv.global_position = Vector2(28, 0); h.facing_dir = Vector2.RIGHT; h.start_body_check(); h._check_body_collisions(); ok(rv.stunned_timer <= 0.0, "a rival shrugs off a normal check")
+	reset(); rv.stunned_timer = 0.0; rv.global_position = Vector2(20, 0); g.puck.carrier = rv; g.start_rival(rv); start(); h._plow_opponents()
+	ok(g.rival_timer == 0.0 and rv.stunned_timer > 1.0 and g.puck.carrier == h and h.stunned_timer <= 0.0, "you win a power clash")
+	reset(); g.start_rival(rv); g.state = g.GameState.GOAL_CELEBRATION; await process_frame; await process_frame; ok(g.rival_timer == 0.0 and not rv.is_unstoppable(), "rival power ends on a goal")
+	reset(); touch(g.btn_c_rect.get_center(), 3, true); touch(Vector2(900, 300), 3, false); ok(not g.btn_c_held, "RAGE lets go even if the finger slid off")
+	reset(); touch(g.joy_center, 0, true); touch(g.btn_b_rect.get_center(), 1, true); touch(g.joy_center, 0, false); ok(g.active_human.is_charging_shot, "lifting the stick thumb doesn't fire the shot"); touch(g.btn_b_rect.get_center(), 1, false)
 
 	reset(); start(); g._trigger_goal_celebration("", 1); ok(not h.is_unstoppable(), "off the instant a goal is scored")
 	await process_frame; await process_frame; ok(g.unstoppable_timer == 0.0, "goal clears the timer")

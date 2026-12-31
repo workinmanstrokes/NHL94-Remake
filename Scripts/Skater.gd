@@ -17,6 +17,7 @@ var turbo_active: bool = false
 var shot_charge: float = 0.0
 var is_charging_shot: bool = false
 var check_timer: float = 0.0
+var check_recovery: float = 0.0  # stops checks from being spammed
 var shoot_anim_timer: float = 0.0
 var stunned_timer: float = 0.0
 var pickup_cooldown: float = 0.0
@@ -27,6 +28,7 @@ var goalie_pose_timer: float = 0.0
 var game_mgr: Node2D = null
 var skin_color: Color = Color(0.55, 0.74, 0.50)
 var missing_limb: bool = false
+const DRAW_SCALE: float = 1.5  # drawing only, the collision size is unchanged
 
 func setup_stats(data: Dictionary, t_id: int, p_col: Color, s_col: Color, tr_col: Color, mgr: Node2D) -> void:
 	player_name = data.get("name", "SKATER")
@@ -41,7 +43,7 @@ func setup_stats(data: Dictionary, t_id: int, p_col: Color, s_col: Color, tr_col
 	collision_mask = 1 | 2
 
 func is_unstoppable() -> bool:
-	return is_human and game_mgr.is_unstoppable_active()
+	return (is_human and game_mgr.is_unstoppable_active()) or game_mgr.is_rival_unstoppable(self)
 
 func _physics_process(delta: float) -> void:
 	if not game_mgr: return
@@ -49,6 +51,7 @@ func _physics_process(delta: float) -> void:
 	collision_mask = (1 | 8) if unstoppable else (1 | 2)
 	if unstoppable: stunned_timer = 0.0
 	if pickup_cooldown > 0.0: pickup_cooldown -= delta
+	if check_recovery > 0.0: check_recovery -= delta
 	if shoot_anim_timer > 0.0: shoot_anim_timer -= delta
 	if goalie_pose_timer > 0.0:
 		goalie_pose_timer -= delta
@@ -74,6 +77,7 @@ func _physics_process(delta: float) -> void:
 	if not is_human: _process_ai_role(delta)
 	var boost = 1.30 if turbo_active else 1.0
 	if unstoppable: boost = min(boost * game_mgr.UNSTOPPABLE["speed_mult"], game_mgr.UNSTOPPABLE["speed_cap"])
+	if team_id == 1: boost *= game_mgr.rival_effort()
 	var max_spd = (205.0 + stat_spd * 48.0) * boost * (1.07 if game_mgr.period >= 3 else 1.0)
 	var accel = 520.0 + stat_spd * 75.0
 	if check_timer <= 0.0:
@@ -101,12 +105,15 @@ func _physics_process(delta: float) -> void:
 
 # Knocks each opponent aside once per activation. Goalies are never plowed.
 func _plow_opponents() -> void:
-	var cfg = game_mgr.UNSTOPPABLE
+	var cfg = game_mgr.UNSTOPPABLE; var hits = game_mgr.unstoppable_hit if is_human else game_mgr.rival_hit
 	for s in game_mgr.get_all_skaters():
-		if s.team_id == team_id or s.is_goalie or game_mgr.unstoppable_hit.has(s): continue
+		if s.team_id == team_id or s.is_goalie or hits.has(s): continue
 		var away = s.global_position - global_position
 		if away.length() > cfg["plow_radius"]: continue
-		game_mgr.unstoppable_hit[s] = true
+		if s.is_unstoppable():
+			if is_human: game_mgr.on_unstoppable_clash(s)
+			continue
+		hits[s] = true
 		var side = facing_dir.orthogonal() * (1.0 if away.dot(facing_dir.orthogonal()) >= 0.0 else -1.0)
 		var push = (side + facing_dir * 0.35).normalized()  # mostly sideways, so nobody gets carried along in front
 		s.stunned_timer = cfg["plow_stun"]; s.velocity = push * cfg["plow_force"]; s.check_timer = 0.0
@@ -114,6 +121,7 @@ func _plow_opponents() -> void:
 		AudioManager.play_sfx("board_crack", 1.0)
 		game_mgr.spawn_gore(s.global_position, push, false, s.skin_color)
 		game_mgr.trigger_hit_feedback(0.035, 6.0)
+		if is_human: game_mgr.on_unstoppable_smash(s.global_position)
 		Input.vibrate_handheld(60)
 
 func _process_goalie(delta: float) -> void:
@@ -122,13 +130,19 @@ func _process_goalie(delta: float) -> void:
 	var out_dir = 1.0 if team_id == 0 else -1.0
 	facing_dir = Vector2(out_dir, 0.0)
 	var depth_x = net_x + out_dir * clamp(32.0 - abs(puck.global_position.x - net_x) * 0.03, 12.0, 32.0)
-	var target_y = clamp(puck.global_position.y * 0.65, -52.0, 52.0)
+	var carrier_close = puck.carrier != null and puck.carrier.team_id != team_id and global_position.distance_to(puck.global_position) < 210.0
+	var target_y = clamp(puck.global_position.y * (0.85 if carrier_close else 0.65), -52.0, 52.0)
+	if carrier_close: _try_poke(puck)
 	global_position = global_position.move_toward(Vector2(depth_x, target_y), (175.0 + stat_spd * 38.0) * delta)
 	if puck.carrier == null and pickup_cooldown <= 0.0:
 		var reach = 42.0 if puck.is_shot_on_goal else 30.0
 		if global_position.distance_to(puck.global_position) < reach:
-			pickup_cooldown = 0.28
 			var shot_spd = puck.velocity.length()
+			if puck.is_shot_on_goal and puck.last_team != team_id and randf() > save_chance(puck):
+				pickup_cooldown = 0.60; goalie_save_pose = 2; goalie_pose_timer = 0.55  # beaten: the shot carries on to the net
+				if puck.is_grave: game_mgr.spawn_gore(global_position, -facing_dir, true, skin_color); game_mgr.trigger_hit_feedback(0.06, 12.0)
+				return
+			pickup_cooldown = 0.28
 			goalie_save_pose = (2 if shot_spd > 650.0 else 3) if abs(puck.global_position.y - global_position.y) > 22.0 else 1
 			goalie_pose_timer = 0.55
 			AudioManager.play_sfx("pad_save", 0.95)
@@ -139,14 +153,45 @@ func _process_goalie(delta: float) -> void:
 			game_mgr.banner_text = "GREAT SAVE BY #%s %s!" % [jersey_num, player_name]
 			game_mgr.banner_timer = 1.0
 
+# How likely the goalie is to stop this shot. Hard, close, well-placed and one-timed shots beat him.
+func save_chance(puck: Node2D) -> float:
+	var t = game_mgr.GOALIE; var dist = absf(puck.launch_pos.x - (-990.0 if team_id == 0 else 990.0))
+	var p = t["base_save"]
+	p -= t["power"] * clampf((puck.velocity.length() - 600.0) / 800.0, 0.0, 1.0)
+	p -= t["corner"] * clampf(absf(puck.global_position.y) / 45.0, 0.0, 1.0)
+	if dist < 260.0: p -= t["close"]
+	elif dist > 620.0: p += t["far"]
+	if puck.is_one_timer: p -= t["one_timer"]
+	if puck.is_grave: p -= t["grave"]
+	return clampf(p, 0.12, 0.98)
+
+# One attempt per approach to knock the puck off a skater trying to go around him.
+func _try_poke(puck: Node2D) -> void:
+	if pickup_cooldown > 0.0 or global_position.distance_to(puck.global_position) > game_mgr.GOALIE["poke_reach"]: return
+	pickup_cooldown = 0.80
+	if randf() >= game_mgr.GOALIE["poke_chance"]: return
+	var c = puck.carrier
+	goalie_save_pose = 2; goalie_pose_timer = 0.55; c.pickup_cooldown = 0.45; c.is_charging_shot = false
+	puck.launch(Vector2(facing_dir.x, -1.1 if puck.global_position.y < global_position.y else 1.1), 430.0, false, team_id, false)
+	AudioManager.play_sfx("pad_save", 0.95)
+	game_mgr.banner_text = "POKED AWAY BY #%s %s!" % [jersey_num, player_name]; game_mgr.banner_timer = 1.0
+
 func _process_ai_role(_delta: float) -> void:
 	var puck = game_mgr.puck
 	var attack_dir = 1.0 if team_id == 0 else -1.0
 	if puck.carrier == self:
 		var slot_target = Vector2(720.0 * attack_dir, clamp(global_position.y * 0.5, -140.0, 140.0))
 		move_input = (slot_target - global_position).normalized()
-		if abs(990.0 * attack_dir - global_position.x) < 340.0 and abs(global_position.y) < 190.0 and randf() < 0.011:
-			shoot_anim_timer = 0.25; game_mgr.execute_shot(self, 0.72)
+		var threat = null; var threat_d = 130.0
+		for s in game_mgr.get_all_skaters():
+			if s.team_id != team_id and not s.is_goalie and s.stunned_timer <= 0.0 and s.global_position.distance_to(global_position) < threat_d:
+				threat = s; threat_d = s.global_position.distance_to(global_position)
+		if threat and not is_unstoppable():
+			move_input = (move_input + (global_position - threat.global_position).normalized() * (1.0 - threat_d / 130.0) * 0.7).normalized()
+			if threat_d < 80.0 and randf() < 0.012 and game_mgr.has_open_mate(self): game_mgr.execute_pass(self); return
+		if abs(990.0 * attack_dir - global_position.x) < (520.0 if team_id == 1 else 340.0) and abs(global_position.y) < 230.0 and randf() < (0.022 if team_id == 1 else 0.011):
+			facing_dir = Vector2(attack_dir, randf_range(-0.9, 0.9)).normalized()
+			shoot_anim_timer = 0.25; game_mgr.execute_shot(self, randf_range(0.70, 0.95))
 		elif randf() < 0.009:
 			game_mgr.execute_pass(self)
 		return
@@ -172,8 +217,8 @@ func _process_ai_role(_delta: float) -> void:
 	move_input = diff.normalized() if diff.length() > 28.0 else Vector2.ZERO
 
 func start_body_check() -> void:
-	if check_timer > 0.0 or stunned_timer > 0.0: return
-	check_timer = 0.28
+	if check_timer > 0.0 or stunned_timer > 0.0 or check_recovery > 0.0: return
+	check_timer = 0.28; check_recovery = 0.65
 	velocity = facing_dir * (460.0 + stat_chk * 45.0)
 	AudioManager.play_sfx("pass", 0.65)
 	if is_human: Input.vibrate_handheld(30)
@@ -198,14 +243,17 @@ func _check_body_collisions() -> void:
 
 func _draw() -> void:
 	var font = ThemeDB.fallback_font
-	draw_set_transform(Vector2(0, 11), 0.0, Vector2(1.45, 0.58))
+	draw_set_transform(Vector2(0, 11) * DRAW_SCALE, 0.0, Vector2(1.45, 0.58) * DRAW_SCALE)
 	draw_circle(Vector2.ZERO, 11.5, Color(0, 0, 0, 0.26))
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE * DRAW_SCALE)
 	if is_unstoppable(): _draw_unstoppable_aura()
 	if is_human:
 		var ring_col = Color(1.0, 0.92, 0.15, 0.92) if game_mgr.puck.carrier == self else Color(0.15, 0.95, 1.0, 0.80)
 		draw_arc(Vector2(0, 10), 19.0, 0, TAU, 24, ring_col, 2.8)
-		draw_string(font, Vector2(-40, 28), "#%s %s" % [jersey_num, player_name], HORIZONTAL_ALIGNMENT_CENTER, 80, 11, Color(0.08, 0.1, 0.15, 0.9))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)  # unscaled, so the lettering stays sharp
+		draw_string_outline(font, Vector2(-90, 58), "#%s %s" % [jersey_num, player_name], HORIZONTAL_ALIGNMENT_CENTER, 180, 15, 5, Color(0.02, 0.05, 0.04, 0.9))
+		draw_string(font, Vector2(-90, 58), "#%s %s" % [jersey_num, player_name], HORIZONTAL_ALIGNMENT_CENTER, 180, 15, Color(0.92, 1.0, 0.90))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE * DRAW_SCALE)
 		if is_charging_shot:
 			draw_rect(Rect2(-18, -33, 36, 6), Color(0.1, 0.1, 0.1, 0.85), true)
 			draw_rect(Rect2(-17, -32, 34.0 * shot_charge, 4), Color(1.0, 0.3, 0.1), true)
@@ -252,15 +300,19 @@ func _draw() -> void:
 	draw_line(stick_end, stick_end + stick_dir.rotated(0.45) * 7.5, trim_color, 3.8)
 
 func _draw_unstoppable_aura() -> void:
-	var t = game_mgr.unstoppable_timer
-	if game_mgr.unstoppable_blink_on():
+	var mine = is_human
+	var t = game_mgr.unstoppable_timer if mine else game_mgr.rival_timer
+	var outer = Color(1.0, 0.36, 0.04, 0.72) if mine else Color(0.62, 0.05, 0.75, 0.75)
+	var inner = Color(1.0, 0.80, 0.18, 0.70) if mine else Color(0.95, 0.30, 0.90, 0.65)
+	if game_mgr.blink_on(t):
 		var flame = PackedVector2Array(); var core = PackedVector2Array()
 		for i in range(20):
 			var a = TAU * i / 20.0
-			var r = (30.0 + 5.0 * sin(t * 13.0 + i * 1.7)) if i % 2 == 0 else 21.0
+			var r = (27.0 + 4.0 * sin(t * 13.0 + i * 1.7)) if i % 2 == 0 else 21.0
 			flame.append(Vector2(0, -5) + Vector2.from_angle(a) * r); core.append(Vector2(0, -5) + Vector2.from_angle(a) * r * 0.74)
-		draw_colored_polygon(flame, Color(1.0, 0.36, 0.04, 0.72)); draw_colored_polygon(core, Color(1.0, 0.80, 0.18, 0.70))
-	draw_arc(Vector2(0, -5), 37.0, -PI * 0.5, -PI * 0.5 + TAU * t / game_mgr.UNSTOPPABLE["duration"], 32, Color(0.45, 0.10, 0.02, 0.95), 4.0)
+		draw_colored_polygon(flame, outer); draw_colored_polygon(core, inner)
+	var full = game_mgr.UNSTOPPABLE["duration"] if mine else game_mgr.RIVAL["duration"]
+	draw_arc(Vector2(0, -5), 33.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(t / full, 0.0, 1.0), 32, inner, 3.0)
 
 func _draw_goalie_sprite() -> void:
 	var out = facing_dir.x

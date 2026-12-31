@@ -16,6 +16,8 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 config/name="Zombie Hockey League"
 run/main_scene="res://Scenes/MainRink.tscn"
+config/icon="res://Icons/icon.png"
+config/version="2.0"
 config/features=PackedStringArray("4.7", "Mobile")
 
 [autoload]
@@ -28,6 +30,7 @@ window/size/viewport_width=1920
 window/size/viewport_height=864
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
+window/handheld/orientation=4
 
 [physics]
 
@@ -36,4 +39,5 @@ common/physics_ticks_per_second=120
 [rendering]
 
 textures/canvas_textures/default_texture_filter=0
+textures/vram_compression/import_etc2_astc=true
 renderer/rendering_method="mobile"

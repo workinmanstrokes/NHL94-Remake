@@ -23,7 +23,7 @@ func _process(delta: float) -> void:
 	else:
 		lead = puck.velocity * 0.32
 	var target = focus + lead
-	target.x = clamp(target.x, -490.0, 490.0)
+	target.x = clamp(target.x, -760.0, 760.0)  # far enough that the net clears the touch buttons
 	target.y = clamp(target.y, -155.0, 155.0)
 	global_position = global_position.lerp(target, 7.2 * delta)
 	if shake_amount > 0.1:
