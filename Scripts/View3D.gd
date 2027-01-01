@@ -190,7 +190,7 @@ func _build_world() -> void:
 	env.background_color = Color("#0A1218")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("#8FB4C4")
-	env.ambient_light_energy = 0.55
+	env.ambient_light_energy = 0.34
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	env.fog_enabled = true
 	env.fog_light_color = Color("#1C3A34")
@@ -205,7 +205,7 @@ func _build_world() -> void:
 	var moon: DirectionalLight3D = DirectionalLight3D.new()
 	moon.name = "Moon"
 	moon.light_color = Color("#DCEBFF")
-	moon.light_energy = 1.05
+	moon.light_energy = 0.58
 	moon.rotation_degrees = Vector3(-62.0, -28.0, 0.0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
@@ -215,7 +215,8 @@ func _build_world() -> void:
 		var lamp: OmniLight3D = OmniLight3D.new()
 		lamp.position = Vector3(float(spot[0]), 5.0, float(spot[1]))
 		lamp.light_color = spot[2]
-		lamp.light_energy = 2.2
+		lamp.light_energy = 1.7
+		lamp.light_specular = 0.1
 		lamp.omni_range = 15.0
 		add_child(lamp)
 

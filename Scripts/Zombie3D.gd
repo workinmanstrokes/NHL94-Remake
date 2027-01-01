@@ -67,13 +67,14 @@ func setup(source: Node2D, skin: Color) -> void:
 	head = Node3D.new()
 	head.name = "Head"
 	head.position = Vector3(0.0, 0.62, 0.05)
+	head.scale = Vector3.ONE * 1.45
 	torso.add_child(head)
 	_ball(head, 0.15, Vector3(0.0, 0.13, 0.0), m_skin)
 	_box(head, Vector3(0.17, 0.08, 0.15), Vector3(0.0, 0.02, 0.06), m_skin)
 	_box(head, Vector3(0.12, 0.022, 0.02), Vector3(0.0, 0.045, 0.138), m_boot)
 	for side: float in [-1.0, 1.0]:
 		_ball(head, 0.030, Vector3(side * 0.058, 0.14, 0.132), m_eye)
-	var helmet: MeshInstance3D = _ball(head, 0.175, Vector3(0.0, 0.19, -0.025), m_trim if goalie else m_jersey)
+	var helmet: MeshInstance3D = _ball(head, 0.158, Vector3(0.0, 0.225, -0.045), m_trim if goalie else m_jersey)
 	helmet.scale = Vector3(1.0, 0.82, 1.0)
 
 	arms = Node3D.new()
@@ -82,9 +83,9 @@ func setup(source: Node2D, skin: Color) -> void:
 	torso.add_child(arms)
 	var hand_l: Vector3 = Vector3(-0.10, -0.30, 0.36)
 	var hand_r: Vector3 = Vector3(0.14, -0.14, 0.26)
-	_limb(arms, Vector3(-0.27, 0.0, 0.0), Vector3(-0.32, -0.24, 0.14), 0.066, m_jersey)
+	_limb(arms, Vector3(-0.27, 0.0, 0.0), Vector3(-0.32, -0.24, 0.14), 0.066, m_skin)
 	_limb(arms, Vector3(-0.32, -0.24, 0.14), hand_l, 0.052, m_skin)
-	_limb(arms, Vector3(0.27, 0.0, 0.0), Vector3(0.34, -0.20, 0.08), 0.066, m_jersey)
+	_limb(arms, Vector3(0.27, 0.0, 0.0), Vector3(0.34, -0.20, 0.08), 0.066, m_skin)
 	_limb(arms, Vector3(0.34, -0.20, 0.08), hand_r, 0.052, m_skin)
 	_ball(arms, 0.078, hand_l, m_trim)
 	_ball(arms, 0.078, hand_r, m_trim)

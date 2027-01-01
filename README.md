@@ -12,7 +12,7 @@ changed, what is still only a checklist, and what was cut is all listed below
 
 ## Branch `zombie-3d`: the match in 3D
 
-**Status: written without a Godot engine at hand. Not run, not exported yet.**
+**Status: runs in Godot 4.8 without errors, passes the self-test, starts and plays on Android 14.
 
 The 2D match still owns rules, physics, AI, input and sound. A new layer only
 draws it, so both pictures play the same:
@@ -26,7 +26,7 @@ draws it, so both pictures play the same:
 Everything is built in code. `models/MODELS.md` lists free models that replace
 the simple graveyard shapes when their files are saved there.
 
-To check first: `--self-test`, `Tests/audit.gd`, then frame rate on a phone.
+Still to check: `Tests/audit.gd` in the engine, and frame rate on a real phone.
 
 ## What v3.2 changed
 

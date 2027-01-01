@@ -5,7 +5,7 @@ extends Node2D
 
 const Logo = preload("res://Scripts/IceLogo.gd")
 
-const ICE := Color("#BFD9DE")
+const ICE := Color("#9DBFC6")
 const RED := Color("#B3202B")
 const BLUE := Color("#2453A6")
 const SLIME := Color("#5FA83A")
