@@ -271,6 +271,7 @@ func _limb(a: Vector2, b: Vector2, col: Color, w: float) -> void:
 	draw_line(a, b, OUT, w + 2.6); draw_circle(b, w * 0.5 + 1.3, OUT); draw_line(a, b, col, w); draw_circle(a, w * 0.5, col); draw_circle(b, w * 0.5, col)
 
 func _draw() -> void:
+	if game_mgr.cam and absf(global_position.x - game_mgr.cam.global_position.x) > 820.0: return  # out of view, nothing to draw
 	var S = Vector2.ONE * DRAW_SCALE
 	draw_set_transform(Vector2(3, 17), 0.0, Vector2(1.55, 0.55) * DRAW_SCALE); draw_circle(Vector2.ZERO, 11.5, Color(0.01, 0.05, 0.06, 0.36))
 	if reflects and Settings.get_value("quality") >= 1:  # smeared reflection in the ice

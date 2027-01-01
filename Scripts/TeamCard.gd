@@ -6,7 +6,7 @@ var doll: Node2D
 
 class Stage extends Node2D:  # the few things a skater looks up when it draws itself
 	enum GameState { PLAY, GOAL_CELEBRATION, MENU }
-	var state: int = GameState.MENU; var last_scoring_team: int = 0; var puck: Dictionary = {"carrier": null}; var active_human = null
+	var state: int = GameState.MENU; var last_scoring_team: int = 0; var puck: Dictionary = {"carrier": null}; var active_human = null; var cam = null
 	func is_unstoppable_active() -> bool: return false
 	func is_rival_unstoppable(_s) -> bool: return false
 

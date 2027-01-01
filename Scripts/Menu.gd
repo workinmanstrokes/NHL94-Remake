@@ -88,7 +88,7 @@ func show_title() -> void:
 
 func _draw_title(c: Control) -> void:
 	var s = size()
-	for band in [[0.0, 0.42, 0.97, 0.80], [0.42, 0.80, 0.80, 0.12]]:  # the rink fades out of the dark
+	for band in [[0.0, 0.42, 0.97, 0.80], [0.42, 1.0, 0.80, 0.0]]:  # the rink fades out of the dark
 		c.draw_polygon(PackedVector2Array([Vector2(s.x * band[0], 0), Vector2(s.x * band[1], 0), Vector2(s.x * band[1], s.y), Vector2(s.x * band[0], s.y)]), PackedColorArray([Color(Style.INK, band[2]), Color(Style.INK, band[3]), Color(Style.INK, band[3]), Color(Style.INK, band[2])]))
 	var m = Vector2(s.x * 0.75, s.y * 0.50); var shadow = Color(0.02, 0.05, 0.05, 0.9)  # the league crest
 	for q in [-1.0, 1.0]:
@@ -96,7 +96,6 @@ func _draw_title(c: Control) -> void:
 		c.draw_line(m + Vector2(-q * 205, 230), m + Vector2(-q * 262, 225), shadow, 24.0); c.draw_line(m + Vector2(q * 246, -245), m + Vector2(q * 205, -198), Style.BONE.darkened(0.2), 23.0)
 	for o in [Vector2(-9, 0), Vector2(9, 0), Vector2(0, -9), Vector2(0, 11), Vector2(7, 9), Vector2(-7, 9)]: Style.skull(c, m + o, 9.6, shadow, shadow)
 	Style.skull(c, m, 9.6, Style.BONE, Color("14201e"))
-	c.draw_arc(m + Vector2(0, -3) * 9.6, 122.0, PI * 0.62, PI * 1.30, 28, Color(0.30, 0.28, 0.20, 0.26), 34.0)  # shaded side
 	c.draw_polyline(PackedVector2Array([m + Vector2(52, -166), m + Vector2(38, -132), m + Vector2(56, -112), m + Vector2(40, -84), m + Vector2(50, -66)]), Color("14201e"), 6.0)  # cracked open
 	for q in [-1.0, 1.0]:
 		var e = m + Vector2(q * 58, -14); c.draw_circle(e, 15, Color(Style.LANTERN, 0.35)); c.draw_circle(e, 10, Style.LANTERN); c.draw_circle(e, 5, Color(1, 0.96, 0.8))
