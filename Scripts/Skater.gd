@@ -29,6 +29,7 @@ var game_mgr: Node2D = null
 var skin_color: Color = Color(0.55, 0.74, 0.50)
 var missing_limb: bool = false
 const DRAW_SCALE: float = 1.5  # drawing only, the collision size is unchanged
+var reflects: bool = true; var lean: float = 0.0; var flip: float = 1.0; var idle_phase: float = randf() * TAU; var fall_dir: float = 1.0; var stun_total: float = 0.9; var skate_sfx: float = 0.0
 
 func setup_stats(data: Dictionary, t_id: int, p_col: Color, s_col: Color, tr_col: Color, mgr: Node2D) -> void:
 	player_name = data.get("name", "SKATER")
@@ -49,6 +50,7 @@ func _physics_process(delta: float) -> void:
 	if not game_mgr: return
 	var unstoppable = is_unstoppable()
 	collision_mask = (1 | 8) if unstoppable else (1 | 2)
+	_update_pose(delta)
 	if unstoppable: stunned_timer = 0.0
 	if pickup_cooldown > 0.0: pickup_cooldown -= delta
 	if check_recovery > 0.0: check_recovery -= delta
@@ -86,7 +88,8 @@ func _physics_process(delta: float) -> void:
 			if unstoppable and velocity.length() > 150.0 and velocity.normalized().dot(facing_dir) < 0.85: accel *= game_mgr.UNSTOPPABLE["turn_accel"]
 			if velocity.length() > 150.0 and velocity.normalized().dot(facing_dir) < -0.45:
 				velocity = velocity.move_toward(Vector2.ZERO, 1020.0 * delta)
-				game_mgr.spawn_ice_spray(global_position + Vector2(0, 8), -facing_dir)
+				game_mgr.spawn_ice_spray(global_position + Vector2(0, 10), velocity.normalized())
+				if is_human and skate_sfx > -900.0: skate_sfx = -1000.0; AudioManager.play_sfx("skate_stop", 0.9)
 			else:
 				velocity = velocity.move_toward(facing_dir * max_spd, accel * delta)
 		else:
@@ -101,6 +104,9 @@ func _physics_process(delta: float) -> void:
 	if unstoppable: _plow_opponents()
 	_check_body_collisions()
 	anim_phase += velocity.length() * delta * 0.052
+	if is_human and velocity.length() > 90.0:
+		skate_sfx -= velocity.length() * delta
+		if skate_sfx <= 0.0: skate_sfx = 120.0; AudioManager.play_sfx("skate", 0.8); game_mgr.spawn_ice_spray(global_position + Vector2(0, 12), -velocity.normalized())
 	queue_redraw()
 
 # Knocks each opponent aside once per activation. Goalies are never plowed.
@@ -118,11 +124,11 @@ func _plow_opponents() -> void:
 		var push = (side + facing_dir * 0.35).normalized()  # mostly sideways, so nobody gets carried along in front
 		s.stunned_timer = cfg["plow_stun"]; s.velocity = push * cfg["plow_force"]; s.check_timer = 0.0
 		if game_mgr.puck.carrier == s: game_mgr.puck.carrier = self; s.pickup_cooldown = 0.70
-		AudioManager.play_sfx("board_crack", 1.0)
+		AudioManager.play_sfx("board_crack", 1.0); game_mgr.on_hit_landed(self, s)
 		game_mgr.spawn_gore(s.global_position, push, false, s.skin_color)
 		game_mgr.trigger_hit_feedback(0.035, 6.0)
 		if is_human: game_mgr.on_unstoppable_smash(s.global_position)
-		Input.vibrate_handheld(60)
+		Settings.buzz(60)
 
 func _process_goalie(delta: float) -> void:
 	var puck = game_mgr.puck
@@ -146,7 +152,8 @@ func _process_goalie(delta: float) -> void:
 			goalie_save_pose = (2 if shot_spd > 650.0 else 3) if abs(puck.global_position.y - global_position.y) > 22.0 else 1
 			goalie_pose_timer = 0.55
 			AudioManager.play_sfx("pad_save", 0.95)
-			Input.vibrate_handheld(35)
+			Settings.buzz(35)
+			if puck.is_shot_on_goal and puck.last_team != team_id: game_mgr.on_save(self)
 			var corner_y = -280.0 if puck.global_position.y < 0.0 else 280.0
 			var clear_dir = (Vector2(net_x + out_dir * 320.0, corner_y) - global_position).normalized()
 			puck.launch(clear_dir, clamp(shot_spd * 0.48, 320.0, 520.0), true, team_id, false)
@@ -221,7 +228,14 @@ func start_body_check() -> void:
 	check_timer = 0.28; check_recovery = 0.65
 	velocity = facing_dir * (460.0 + stat_chk * 45.0)
 	AudioManager.play_sfx("pass", 0.65)
-	if is_human: Input.vibrate_handheld(30)
+	if is_human: Settings.buzz(30)
+
+func _update_pose(delta: float) -> void:
+	idle_phase += delta * 2.3
+	if absf(facing_dir.x) > 0.25: flip = signf(facing_dir.x)
+	lean = lerpf(lean, clampf(velocity.x / 360.0, -1.0, 1.0) * (1.25 if turbo_active else 1.0), 1.0 - exp(-10.0 * delta))
+	if stunned_timer <= 0.0: stun_total = 0.0; fall_dir = 1.0 if velocity.x >= 0.0 else -1.0
+	else: stun_total = maxf(stun_total, stunned_timer)
 
 func _check_body_collisions() -> void:
 	if check_timer <= 0.0: return
@@ -230,74 +244,124 @@ func _check_body_collisions() -> void:
 			if global_position.distance_to(s.global_position) < 34.0:
 				s.stunned_timer = 0.90; s.velocity = facing_dir * 540.0
 				if is_human: game_mgr.add_unstoppable(game_mgr.UNSTOPPABLE["gain_check"])
-				AudioManager.play_sfx("board_crack", 1.0)
+				AudioManager.play_sfx("board_crack", 1.0); game_mgr.on_hit_landed(self, s)
 				var pops_limb = (turbo_active or randf() < 0.30) and not s.missing_limb
 				if pops_limb: s.missing_limb = true
 				game_mgr.spawn_gore(s.global_position, facing_dir, pops_limb, s.skin_color)
 				game_mgr.trigger_hit_feedback(0.055, 11.0)
-				Input.vibrate_handheld(80)
+				Settings.buzz(80)
 				if game_mgr.puck.carrier == s:
 					game_mgr.puck.carrier = self; s.pickup_cooldown = 0.70
 				if abs(s.global_position.y) > 365.0 or abs(s.global_position.x) > 940.0:
 					game_mgr.on_crushing_board_hit(self, s)
 
+const OUT: Color = Color("0a1110")
+
+# --- drawing ---------------------------------------------------------------
+# Units are pre-scale: feet at y 11, top of the helmet near y -27. Shapes are laid down
+# twice, once fattened in near-black, so every zombie reads against any ice.
+
+func _shape(pts: Array, col: Color, fat: float = 1.5) -> void:
+	var p = PackedVector2Array(pts)
+	if fat > 0.0:
+		p.append(p[0]); draw_polyline(p, OUT, fat * 2.0); p.remove_at(p.size() - 1)
+	draw_colored_polygon(p, col)
+
+func _limb(a: Vector2, b: Vector2, col: Color, w: float) -> void:
+	draw_line(a, b, OUT, w + 2.6); draw_circle(b, w * 0.5 + 1.3, OUT); draw_line(a, b, col, w); draw_circle(a, w * 0.5, col); draw_circle(b, w * 0.5, col)
+
 func _draw() -> void:
-	var font = ThemeDB.fallback_font
-	draw_set_transform(Vector2(0, 11) * DRAW_SCALE, 0.0, Vector2(1.45, 0.58) * DRAW_SCALE)
-	draw_circle(Vector2.ZERO, 11.5, Color(0, 0, 0, 0.26))
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE * DRAW_SCALE)
+	var S = Vector2.ONE * DRAW_SCALE
+	draw_set_transform(Vector2(3, 17), 0.0, Vector2(1.55, 0.55) * DRAW_SCALE); draw_circle(Vector2.ZERO, 11.5, Color(0.01, 0.05, 0.06, 0.36))
+	if reflects and Settings.get_value("quality") >= 1:  # smeared reflection in the ice
+		draw_set_transform(Vector2(0, 27), 0.0, Vector2(0.95, 0.95) * DRAW_SCALE); draw_circle(Vector2.ZERO, 9.0, Color(primary_color.lightened(0.2), 0.10))
+	draw_set_transform(Vector2.ZERO, 0.0, S)
 	if is_unstoppable(): _draw_unstoppable_aura()
-	if is_human:
-		var ring_col = Color(1.0, 0.92, 0.15, 0.92) if game_mgr.puck.carrier == self else Color(0.15, 0.95, 1.0, 0.80)
-		draw_arc(Vector2(0, 10), 19.0, 0, TAU, 24, ring_col, 2.8)
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)  # unscaled, so the lettering stays sharp
-		draw_string_outline(font, Vector2(-90, 58), "#%s %s" % [jersey_num, player_name], HORIZONTAL_ALIGNMENT_CENTER, 180, 15, 5, Color(0.02, 0.05, 0.04, 0.9))
-		draw_string(font, Vector2(-90, 58), "#%s %s" % [jersey_num, player_name], HORIZONTAL_ALIGNMENT_CENTER, 180, 15, Color(0.92, 1.0, 0.90))
-		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE * DRAW_SCALE)
+	if is_human and game_mgr.state != game_mgr.GameState.MENU:
+		var has = game_mgr.puck.carrier == self; var col = Style.LANTERN if has else Color(0.55, 0.95, 1.0)
+		draw_set_transform(Vector2(0, 17), 0.0, Vector2(1.0, 0.56) * DRAW_SCALE)
+		draw_arc(Vector2.ZERO, 19.5, 0, TAU, 36, Color(OUT, 0.55), 5.0); draw_arc(Vector2.ZERO, 19.5, 0, TAU, 36, col, 2.8)
+		var fa = facing_dir.angle(); draw_colored_polygon(PackedVector2Array([Vector2.from_angle(fa) * 29.0, Vector2.from_angle(fa + 0.26) * 21.5, Vector2.from_angle(fa - 0.26) * 21.5]), col)
+		draw_set_transform(Vector2.ZERO)
+		Style.text(self, Style.BOLD, Vector2(-110, 52), "%s  %s" % [jersey_num, player_name], 17, Style.BONE, HORIZONTAL_ALIGNMENT_CENTER, 220, 6)
 		if is_charging_shot:
-			draw_rect(Rect2(-18, -33, 36, 6), Color(0.1, 0.1, 0.1, 0.85), true)
-			draw_rect(Rect2(-17, -32, 34.0 * shot_charge, 4), Color(1.0, 0.3, 0.1), true)
-			var aim_dir = Vector2(1.0 if team_id == 0 else -1.0, clamp(facing_dir.y * 0.45, -0.4, 0.4)).normalized()
-			draw_dashed_line(Vector2.ZERO, aim_dir * 165.0, Color(1.0, 0.25, 0.15, 0.75), 2.5, 8.0)
-	if is_goalie:
-		_draw_goalie_sprite(); return
-	if stunned_timer > 0.0:
-		draw_rect(Rect2(-16, -4, 30, 13), primary_color, true)
-		draw_rect(Rect2(-6, -4, 10, 13), secondary_color, true)
-		draw_circle(Vector2(14, 2), 5.5, skin_color)
-		return
-	var spd_ratio = clamp(velocity.length() / 360.0, 0.0, 1.0)
-	var stride_l = sin(anim_phase) * 6.5 * spd_ratio
-	var stride_r = -sin(anim_phase) * 6.5 * spd_ratio
-	var body_bob = abs(cos(anim_phase)) * 2.0 * spd_ratio
-	if turbo_active and is_human:
-		draw_circle(Vector2(0, -4), 21.0, Color(1.0, 0.1, 0.1, 0.16 + 0.10 * sin(anim_phase * 3.0)))
-	draw_rect(Rect2(-9 + stride_l * 0.3, 6 + stride_l, 6, 5), Color(0.12, 0.12, 0.15), true)
-	draw_rect(Rect2(3 + stride_r * 0.3, 6 + stride_r, 6, 5), Color(0.12, 0.12, 0.15), true)
-	draw_rect(Rect2(-9, 0 - body_bob, 18, 7), secondary_color, true)
-	draw_rect(Rect2(-10, -13 - body_bob, 20, 14), primary_color, true)
-	draw_rect(Rect2(-10, -3 - body_bob, 20, 3), trim_color, true)
-	draw_rect(Rect2(-11, -13 - body_bob, 22, 4), secondary_color, true)
-	draw_string(font, Vector2(-10, -4 - body_bob), jersey_num, HORIZONTAL_ALIGNMENT_CENTER, 20, 9, trim_color)
-	draw_colored_polygon(PackedVector2Array([Vector2(-10, 0 - body_bob), Vector2(10, 0 - body_bob), Vector2(8, 4 - body_bob), Vector2(5, 1 - body_bob), Vector2(2, 5 - body_bob), Vector2(-2, 1 - body_bob), Vector2(-5, 4 - body_bob), Vector2(-8, 1 - body_bob)]), primary_color)
-	draw_rect(Rect2(-6, -21 - body_bob, 12, 8), primary_color, true)
-	draw_rect(Rect2(-4 + facing_dir.x * 1.5, -18 - body_bob, 8, 5), skin_color, true)
-	var eye_col = Color(1.0, 0.15, 0.1) if turbo_active else Color(0.98, 0.95, 0.35)
-	draw_rect(Rect2(-3 + facing_dir.x * 1.5, -17 - body_bob, 2, 2), eye_col, true)
-	draw_rect(Rect2(1 + facing_dir.x * 1.5, -17 - body_bob, 2, 2), eye_col, true)
-	draw_line(Vector2(-3 + facing_dir.x * 1.5, -14 - body_bob), Vector2(3 + facing_dir.x * 1.5, -14 - body_bob), Color(0.15, 0.2, 0.12), 1.0)
-	if missing_limb: draw_rect(Rect2(-12, -11 - body_bob, 3, 4), Color(0.62, 0.08, 0.10), true)
-	else: draw_line(Vector2(-9, -10 - body_bob), Vector2(-12 + sin(anim_phase) * 1.5, 1 - body_bob + abs(sin(anim_phase))), skin_color, 3.0)
-	if game_mgr.state == game_mgr.GameState.GOAL_CELEBRATION and team_id == game_mgr.last_scoring_team:
-		draw_line(Vector2(-8, -12), Vector2(12, -26.0 + sin(celebrate_phase) * 5.0), Color(0.86, 0.72, 0.42), 3.2)
-		return
-	var stick_angle = facing_dir.angle()
-	if is_charging_shot: stick_angle -= 1.15 * sign(facing_dir.x if facing_dir.x != 0 else 1.0)
-	elif shoot_anim_timer > 0.0: stick_angle += 0.95 * sign(facing_dir.x if facing_dir.x != 0 else 1.0)
-	var stick_dir = Vector2.from_angle(stick_angle)
-	var stick_end = stick_dir * (25.0 + (11.0 if check_timer > 0.0 else 0.0)) + Vector2(0, 5)
-	draw_line(Vector2(0, -3 - body_bob), stick_end, Color(0.86, 0.72, 0.42), 3.2)
-	draw_line(stick_end, stick_end + stick_dir.rotated(0.45) * 7.5, trim_color, 3.8)
+			var aim = Vector2(1.0 if team_id == 0 else -1.0, clamp(facing_dir.y * 0.45, -0.4, 0.4)).normalized()
+			for i in range(1, 9): draw_circle(aim * (34.0 + i * 27.0 * (0.55 + 0.45 * shot_charge)), 4.6 - i * 0.36, Color(Style.LANTERN.lerp(Style.RUST, shot_charge), 0.95 - i * 0.09))
+			draw_arc(Vector2(0, -8), 46.0, -PI * 0.5, -PI * 0.5 + TAU * shot_charge, 32, Style.LANTERN.lerp(Color(1.0, 0.25, 0.12), shot_charge), 5.0)
+	if is_goalie: _draw_goalie(); return
+	var tilt = lean * 0.16; var base = Vector2.ZERO
+	if stunned_timer > 0.0:  # tumble down, lie there, scramble up
+		var down = clampf((stun_total - stunned_timer) / 0.14, 0.0, 1.0); var up = clampf(stunned_timer / 0.26, 0.0, 1.0); var k = minf(down, up); k = k * k * (3.0 - 2.0 * k)
+		tilt = fall_dir * 1.45 * k; base = Vector2(-fall_dir * 9.0, 9.0) * k * DRAW_SCALE
+	elif check_timer > 0.0: tilt = flip * 0.42
+	elif is_charging_shot: tilt = -flip * 0.14
+	_draw_zombie(tilt, base)
+
+func _draw_zombie(tilt: float, base: Vector2) -> void:
+	var spd = clampf(velocity.length() / 340.0, 0.0, 1.0); var back = facing_dir.y < -0.62 and absf(facing_dir.x) < 0.72
+	var cheer = game_mgr.state == game_mgr.GameState.GOAL_CELEBRATION and team_id == game_mgr.last_scoring_team
+	var hop = absf(sin(celebrate_phase * 0.6)) * 7.0 if cheer else 0.0
+	var breathe = sin(idle_phase) * 0.55 * (1.0 - spd); var bob = absf(cos(anim_phase)) * 1.9 * spd + breathe
+	draw_set_transform(base + Vector2(0, -hop) * DRAW_SCALE, tilt, Vector2(DRAW_SCALE * flip, DRAW_SCALE))
+	var st = sin(anim_phase) * 6.5 * spd; var dirx = absf(facing_dir.x); var pants = secondary_color.darkened(0.15) if secondary_color.get_luminance() > 0.05 else Color(0.16, 0.18, 0.20)
+	for leg in [[-1.0, -st], [1.0, st]]:
+		var foot = Vector2(leg[0] * 4.6 + leg[1] * (0.35 + 0.65 * dirx), 9.2 - absf(leg[1]) * 0.16 - (2.4 * spd if leg[1] > 2.0 else 0.0))
+		_limb(Vector2(leg[0] * 3.6, -1.0 - bob), foot + Vector2(0, -2.5), pants, 5.4)
+		draw_line(foot + Vector2(0, -4.6), foot + Vector2(0, -2.6), trim_color, 5.2)
+		_shape([foot + Vector2(-3, -2.4), foot + Vector2(3, -2.4), foot + Vector2(5.2, 1.0), foot + Vector2(-3, 1.0)], Color(0.14, 0.15, 0.16), 1.0); draw_line(foot + Vector2(-3.4, 2.5), foot + Vector2(5.8, 2.5), Color(0.84, 0.92, 0.94), 1.3)
+	var y = -bob
+	var hand = Vector2(7.5, -3.5 + y)
+	if not back: _draw_stick(hand, cheer)
+	# far arm
+	_limb(Vector2(7.5, -10.5 + y), hand if not cheer else Vector2(12, -24 + y), primary_color.darkened(0.28), 4.8)
+	# jersey
+	var sway = sin(anim_phase * 0.5) * 0.8 * spd - lean * flip * 1.2
+	_shape([Vector2(-8.2, -14 + y), Vector2(8.2, -14 + y), Vector2(9.8, -7 + y), Vector2(9.0 + sway, 2.4 + y), Vector2(5.5 + sway, 0.6 + y), Vector2(3 + sway, 4.2 + y), Vector2(-0.5 + sway, 1.0 + y), Vector2(-3.6 + sway, 4.4 + y), Vector2(-6 + sway, 1.2 + y), Vector2(-9.2 + sway, 3.0 + y), Vector2(-9.8, -7 + y)], primary_color)
+	draw_colored_polygon(PackedVector2Array([Vector2(-9.3, -3.6 + y), Vector2(9.3, -3.6 + y), Vector2(9.1, -0.6 + y), Vector2(-9.2, -0.6 + y)]), trim_color)
+	draw_colored_polygon(PackedVector2Array([Vector2(-8.4, -14 + y), Vector2(8.4, -14 + y), Vector2(9.6, -9.6 + y), Vector2(-9.6, -9.6 + y)]), secondary_color if secondary_color != primary_color else trim_color)
+	draw_colored_polygon(PackedVector2Array([Vector2(-8.2, -14 + y), Vector2(-4.2, -14 + y), Vector2(-5.2, 1.6 + y), Vector2(-9.2, 2.4 + y), Vector2(-9.8, -7 + y)]), Color(0.0, 0.03, 0.05, 0.26))  # shaded side
+	draw_line(Vector2(7.6, -13.2 + y), Vector2(9.0, -7 + y), Color(1, 1, 0.9, 0.35), 1.2)
+	# head
+	var h = Vector2(2.2, -20.5 + y * 1.25 + sin(idle_phase * 0.8 + 1.0) * 0.3)
+	var shell = primary_color if primary_color.get_luminance() > 0.03 else Color(0.20, 0.21, 0.22)
+	draw_circle(h, 8.1, OUT)
+	if back:
+		draw_circle(h, 6.6, shell); draw_line(h + Vector2(0, -6), h + Vector2(0, 2.5), secondary_color.lightened(0.1), 2.2); draw_line(h + Vector2(-5.6, 3.2), h + Vector2(5.6, 3.2), shell.darkened(0.35), 1.8)
+	else:
+		draw_circle(h + Vector2(0.6, 1.0), 6.2, skin_color); draw_circle(h + Vector2(-1.8, 2.4), 4.2, skin_color.darkened(0.22)); draw_circle(h + Vector2(1.2, 1.6), 4.8, skin_color)
+		var dome = PackedVector2Array()
+		for i in range(11): dome.append(h + Vector2.from_angle(PI + 0.06 + (PI - 0.12) * i / 10.0) * 6.9 + Vector2(0, -0.6))
+		draw_colored_polygon(dome, shell); draw_line(h + Vector2(-6.6, -0.8), h + Vector2(7.2, -0.8), secondary_color.lightened(0.12), 1.7); draw_arc(h, 5.4, -PI * 0.42, -PI * 0.12, 6, Color(1, 1, 1, 0.42), 1.3)
+		if int(jersey_num) % 3 == 0:  # cracked helmet
+			draw_circle(h + Vector2(-2.6, -4.9), 2.5, OUT); draw_circle(h + Vector2(-2.6, -4.9), 1.8, Color(0.86, 0.46, 0.52))
+		var hot = turbo_active or is_unstoppable(); var eye = Color(1.0, 0.24, 0.12) if hot else Color(0.98, 0.95, 0.45)
+		draw_circle(h + Vector2(0.3, 1.7), 1.7, skin_color.darkened(0.55)); draw_circle(h + Vector2(4.7, 1.7), 1.5, skin_color.darkened(0.55))
+		if fmod(idle_phase, 9.0) > 0.25 and stunned_timer <= 0.0: draw_circle(h + Vector2(0.5, 1.8), 1.2, eye); draw_circle(h + Vector2(4.8, 1.8), 1.05, eye)
+		draw_line(h + Vector2(-1.6, -0.3), h + Vector2(2.0, 1.1), OUT, 1.3); draw_line(h + Vector2(6.6, -0.3), h + Vector2(3.6, 1.1), OUT, 1.3)  # scowl
+		var gape = 1.0 + (1.4 if check_timer > 0.0 or cheer or hot else 0.0)
+		draw_rect(Rect2(h + Vector2(0.2, 4.2), Vector2(5.0, gape + 0.6)), OUT); draw_line(h + Vector2(0.8, 4.5), h + Vector2(4.6, 4.5), Style.BONE, 0.9)
+	# near arm, or what is left of it
+	if missing_limb: _shape([Vector2(-10.6, -12 + y), Vector2(-7.4, -12.6 + y), Vector2(-7.6, -7.6 + y), Vector2(-10.2, -6.8 + y)], Color(0.60, 0.10, 0.12), 1.2)
+	else:
+		var grip = Vector2(4.4, 2.2 + y) if not cheer else Vector2(-12, -23 + y); var elbow = Vector2(-10.2, -2.6 + y) if not cheer else Vector2(-11, -14 + y)
+		_limb(Vector2(-7.8, -11.0 + y), elbow, primary_color, 5.0); _limb(elbow, grip, primary_color.lightened(0.05), 4.0); draw_circle(grip, 3.7, OUT); draw_circle(grip, 2.6, skin_color if int(jersey_num) % 2 == 0 else secondary_color.lightened(0.2))
+	if back: _draw_stick(hand, cheer)
+	if stunned_timer <= 0.0:  # numbers are never mirrored
+		draw_set_transform(base + Vector2(0, -hop) * DRAW_SCALE, tilt, Vector2.ONE / 4.0)  # big type scaled down stays sharp when zoomed
+		Style.text(self, Style.BOLD, Vector2(-19, -5.5 + y * 1.5) * 4.0, jersey_num, 60, Style.on(primary_color), HORIZONTAL_ALIGNMENT_CENTER, 152)
+	else:  # dizzy bones
+		draw_set_transform(Vector2.ZERO)
+		for i in range(3): draw_circle(Vector2(cos(idle_phase * 2.6 + i * TAU / 3.0) * 20.0 + fall_dir * 20.0, -12.0 + sin(idle_phase * 2.6 + i * TAU / 3.0) * 6.0), 3.2, Color(Style.BONE, 0.9))
+
+func _draw_stick(hand: Vector2, cheer: bool) -> void:
+	var f = Vector2(facing_dir.x * flip, facing_dir.y); var a = f.angle()
+	if cheer: a = -1.2
+	elif is_charging_shot: a = f.angle() - 1.5 * (0.45 + 0.55 * shot_charge)
+	elif shoot_anim_timer > 0.0: a = f.angle() - 1.3 + 2.0 * clampf(1.0 - shoot_anim_timer / 0.26, 0.0, 1.0)
+	elif game_mgr.puck.carrier == self: a += sin(anim_phase * 1.4) * 0.14  # stickhandling
+	var d = Vector2.from_angle(a); var tip = hand + d * (19.0 + (7.0 if check_timer > 0.0 else 0.0)) + (Vector2(0, 5.5) if not cheer else Vector2.ZERO)
+	draw_line(hand - d * 7.0, tip, OUT, 4.6); draw_line(hand - d * 7.0, tip, Color("b98d4f"), 2.6)
+	var blade = tip + d.rotated(0.5) * 7.5; draw_line(tip, blade, OUT, 6.0); draw_line(tip, blade, Style.BONE, 3.6); draw_line(tip.lerp(blade, 0.3), tip.lerp(blade, 0.8), OUT, 2.0)
 
 func _draw_unstoppable_aura() -> void:
 	var mine = is_human
@@ -311,34 +375,28 @@ func _draw_unstoppable_aura() -> void:
 			var r = (27.0 + 4.0 * sin(t * 13.0 + i * 1.7)) if i % 2 == 0 else 21.0
 			flame.append(Vector2(0, -5) + Vector2.from_angle(a) * r); core.append(Vector2(0, -5) + Vector2.from_angle(a) * r * 0.74)
 		draw_colored_polygon(flame, outer); draw_colored_polygon(core, inner)
+	draw_circle(Vector2(0, -5), 33.0, Color(outer, 0.10))
 	var full = game_mgr.UNSTOPPABLE["duration"] if mine else game_mgr.RIVAL["duration"]
 	draw_arc(Vector2(0, -5), 33.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(t / full, 0.0, 1.0), 32, inner, 3.0)
 
-func _draw_goalie_sprite() -> void:
-	var out = facing_dir.x
-	if goalie_save_pose == 1:
-		draw_rect(Rect2(-18, 2, 17, 8), trim_color, true)
-		draw_rect(Rect2(1, 2, 17, 8), trim_color, true)
-		draw_rect(Rect2(-16, 4, 32, 4), primary_color, true)
-	elif goalie_save_pose == 2:
-		draw_rect(Rect2(-18, -4, 28, 7), trim_color, true)
-		draw_rect(Rect2(-18, 4, 28, 7), trim_color, true)
+func _draw_goalie() -> void:
+	flip = signf(facing_dir.x) if absf(facing_dir.x) > 0.1 else flip
+	var pose = goalie_save_pose; var y = sin(idle_phase) * 0.5; var drop = 4.0 if pose > 0 else 0.0
+	draw_set_transform(Vector2(0, drop * DRAW_SCALE), 0.0, Vector2(DRAW_SCALE * flip, DRAW_SCALE))
+	var pad = Style.BONE
+	_limb(Vector2(-7, -4), Vector2(-15, 8), Color("b98d4f"), 2.6)
+	if pose == 2:  # stacked pads
+		for py in [-1.0, 6.0]: _shape([Vector2(-12, py - 3), Vector2(19, py - 3), Vector2(21, py), Vector2(19, py + 3), Vector2(-12, py + 3)], pad); draw_line(Vector2(-4, py), Vector2(14, py), primary_color, 2.0)
+	elif pose > 0:  # butterfly
+		for sx in [-1.0, 1.0]: _shape([Vector2(sx * 2, 0), Vector2(sx * 19, 4), Vector2(sx * 19, 9), Vector2(sx * 2, 8)], pad); draw_line(Vector2(sx * 5, 5), Vector2(sx * 16, 6.6), primary_color, 2.2)
 	else:
-		draw_rect(Rect2(-11, -1, 9, 13), trim_color, true)
-		draw_rect(Rect2(2, -1, 9, 13), trim_color, true)
-		draw_rect(Rect2(-9, 1, 5, 9), primary_color, true)
-		draw_rect(Rect2(4, 1, 5, 9), primary_color, true)
-	draw_rect(Rect2(-12, -14, 24, 14), primary_color, true)
-	draw_rect(Rect2(-12, -5, 24, 3), secondary_color, true)
-	var glove_y = -18.0 if goalie_save_pose == 3 else -8.0
-	draw_rect(Rect2(-16, -9, 6, 8), trim_color, true)
-	draw_circle(Vector2(14, glove_y), 5.5, secondary_color)
-	draw_arc(Vector2(14, glove_y), 5.5, 0, TAU, 12, trim_color, 1.8)
-	draw_rect(Rect2(-6, -22, 12, 9), trim_color, true)
-	draw_rect(Rect2(-4 + out * 1.5, -20, 8, 6), Color(0.25, 0.28, 0.32), true)
-	draw_line(Vector2(-4, -22), Vector2(-1, -16), Color(0.1, 0.1, 0.12), 1.3)
-	draw_line(Vector2(-1, -16), Vector2(3, -14), Color(0.1, 0.1, 0.12), 1.3)
-	draw_rect(Rect2(1 + out * 1.5, -18, 2, 2), Color(0.4, 1.0, 0.4), true)
-	var g_stick = Vector2(out * 18.0, 10.0)
-	draw_line(Vector2(-6, -4), g_stick, Color(0.9, 0.76, 0.45), 4.2)
-	draw_line(g_stick, g_stick + Vector2(out * 9.0, 0), primary_color, 4.5)
+		for sx in [-1.0, 1.0]: _shape([Vector2(sx * 1.4, -3), Vector2(sx * 9.6, -3), Vector2(sx * 10.6, 11), Vector2(sx * 2.0, 11)], pad); draw_line(Vector2(sx * 6, -1), Vector2(sx * 6.4, 9), primary_color, 2.6); draw_line(Vector2(sx * 2.4, 4), Vector2(sx * 10, 4), secondary_color.lightened(0.15), 1.4)
+	_shape([Vector2(-10.5, -16 + y), Vector2(10.5, -16 + y), Vector2(12.5, -7 + y), Vector2(10.5, 0.5), Vector2(-10.5, 0.5), Vector2(-12.5, -7 + y)], primary_color)
+	draw_colored_polygon(PackedVector2Array([Vector2(-11.8, -5 + y), Vector2(11.8, -5 + y), Vector2(11, -2), Vector2(-11, -2)]), trim_color)
+	draw_colored_polygon(PackedVector2Array([Vector2(-10.5, -16 + y), Vector2(-6, -16 + y), Vector2(-7, 0.5), Vector2(-10.5, 0.5), Vector2(-12.5, -7 + y)]), Color(0, 0.03, 0.05, 0.26))
+	_shape([Vector2(-18, -12 + y), Vector2(-10.5, -12 + y), Vector2(-10.5, -2 + y), Vector2(-18, -2 + y)], pad); draw_line(Vector2(-16, -7 + y), Vector2(-12, -7 + y), secondary_color.lightened(0.15), 2.0)  # blocker
+	var g = Vector2(15, (-20.0 if pose == 3 else -8.0) + y); draw_circle(g, 7.4, OUT); draw_circle(g, 5.9, secondary_color.lightened(0.14)); draw_arc(g, 5.0, -0.6, 2.6, 12, trim_color, 1.8); draw_circle(g + Vector2(-0.6, 0.4), 2.6, OUT)
+	# skull-painted mask
+	var h = Vector2(1.2, -22 + y); draw_circle(h, 8.6, OUT); draw_circle(h, 7.1, trim_color if trim_color.get_luminance() > 0.5 else Style.BONE); draw_arc(h, 6.2, PI * 1.1, PI * 1.9, 12, primary_color if primary_color.get_luminance() > 0.03 else Color(0.3, 0.3, 0.3), 2.4)
+	for ex in [-1.6, 3.4]: draw_circle(h + Vector2(ex, 0.4), 2.1, OUT); draw_circle(h + Vector2(ex + 0.3, 0.4), 1.0, Color(0.55, 1.0, 0.45))
+	for bx in [-1.4, 1.0, 3.4]: draw_line(h + Vector2(bx, 3.4), h + Vector2(bx, 6.2), OUT, 1.1)

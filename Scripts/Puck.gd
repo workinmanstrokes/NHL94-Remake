@@ -7,7 +7,7 @@ var one_timer_window: float = 0.0
 var is_shot_on_goal: bool = false
 var start_x_launch: float = 0.0
 var trail_points: Array = []
-var launch_pos: Vector2 = Vector2.ZERO; var is_one_timer: bool = false; var is_grave: bool = false
+var launch_pos: Vector2 = Vector2.ZERO; var is_one_timer: bool = false; var is_grave: bool = false; var shooter: Node2D = null
 
 const ICE_FRICTION: float = 175.0
 const BOUNCE_RESTITUTION: float = 0.76
@@ -38,10 +38,10 @@ func _physics_process(delta: float) -> void:
 			is_shot_on_goal = false
 			var collider = col.get_collider()
 			if collider and collider.is_in_group("GoalPosts"):
-				AudioManager.play_sfx("post_ping", 1.0)
-				Input.vibrate_handheld(65)
+				AudioManager.play_sfx("post_ping", 1.0); get_tree().call_group("fx", "sparks", global_position, 12, Style.LANTERN)
+				Settings.buzz(65)
 			else:
-				AudioManager.play_sfx("board_crack", clamp(velocity.length() / 900.0, 0.15, 0.9))
+				AudioManager.play_sfx("boards", clamp(velocity.length() / 900.0, 0.08, 0.9))
 	queue_redraw()
 
 func launch(dir: Vector2, speed: float, is_pass: bool, from_team: int, shot_on_net: bool = false) -> void:
@@ -54,14 +54,14 @@ func launch(dir: Vector2, speed: float, is_pass: bool, from_team: int, shot_on_n
 	is_shot_on_goal = shot_on_net
 
 func _draw() -> void:
-	var glow = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.006)
-	draw_circle(Vector2.ZERO, 15.0 + 3.0 * glow, Color(1.0, 0.45, 0.05, 0.55) if is_grave else Color(0.45, 1.0, 0.35, 0.22 + 0.10 * glow))
-	for i in range(trail_points.size()):
-		var local_pt = trail_points[i] - global_position
-		var alpha = (1.0 - float(i) / max(1, trail_points.size())) * 0.42
-		draw_circle(local_pt, (16.0 if is_grave else 8.0) * (1.0 - float(i) * 0.1), Color(1.0, 0.45, 0.05, alpha * 1.8) if is_grave else Color(0.75, 1.0, 0.80, alpha))
-	draw_set_transform(Vector2(0, 4), 0.0, Vector2(1.3, 0.75))
-	draw_circle(Vector2.ZERO, 6.0, Color(0, 0, 0, 0.32))
-	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	draw_circle(Vector2.ZERO, 9.0, Color(0.80, 1.0, 0.70)); draw_circle(Vector2.ZERO, 7.6, Color(0.06, 0.06, 0.08))
-	draw_circle(Vector2(-1.5, -1.5), 2.0, Color(0.38, 0.38, 0.45))
+	var hot = is_grave; var n = trail_points.size()
+	if n > 1:  # tapered streak
+		for i in range(n - 1):
+			var k = 1.0 - float(i) / n
+			draw_line(trail_points[i] - global_position, trail_points[i + 1] - global_position, Color(1.0, 0.45, 0.06, 0.75 * k) if hot else Color(0.80, 1.0, 0.70, 0.50 * k), (20.0 if hot else 11.0) * k)
+	var glow = 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.005)
+	draw_circle(Vector2.ZERO, 15.0 + 2.0 * glow, Color(1.0, 0.45, 0.05, 0.50) if hot else Color(0.62, 0.96, 0.36, 0.20 + 0.07 * glow))
+	draw_set_transform(Vector2(1, 5), 0.0, Vector2(1.25, 0.7)); draw_circle(Vector2.ZERO, 8.0, Color(0, 0.03, 0.04, 0.45))
+	draw_set_transform(Vector2(0, 2), 0.0, Vector2(1.0, 0.72)); draw_circle(Vector2.ZERO, 9.4, Color(0.74, 1.0, 0.46) if not hot else Color(1.0, 0.80, 0.35)); draw_circle(Vector2.ZERO, 7.8, Color(0.02, 0.03, 0.03))
+	draw_set_transform(Vector2(0, -1), 0.0, Vector2(1.0, 0.72)); draw_circle(Vector2.ZERO, 7.8, Color(0.13, 0.15, 0.15)); draw_circle(Vector2.ZERO, 5.0, Color(0.08, 0.09, 0.09)); draw_arc(Vector2.ZERO, 6.5, PI * 1.05, PI * 1.55, 8, Color(1, 1, 1, 0.55), 1.4)
+	draw_set_transform(Vector2.ZERO)

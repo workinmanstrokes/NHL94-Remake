@@ -6,6 +6,9 @@ var fails: int = 0
 func _initialize() -> void:
 	_run()
 
+func Settings_node() -> Node:
+	return root.get_node("Settings")
+
 func ok(cond: bool, what: String) -> void:
 	print(("PASS  " if cond else "FAIL  ") + what)
 	if not cond: fails += 1
@@ -16,6 +19,7 @@ func frames(n: int) -> void:
 
 # Puts everyone far from the action, frozen, with the human at centre ice.
 func reset() -> void:
+	if g.state == g.GameState.MENU or g.state == g.GameState.GAME_OVER: g.menu.close(); g.start_match("OOZ", "BRN")
 	g.end_unstoppable(); g._enter_faceoff(Vector2.ZERO, ""); g.state = g.GameState.PLAY
 	g.period_clock = 120.0; g.auto_switch_cd = 9999.0; g.hitstop_timer = 0.0; Engine.time_scale = 1.0
 	g.joy_vector = Vector2.ZERO; g.btn_c_held = false; g.unstoppable_meter = 0.0; g.powerplay_team = -1; g.end_rival(); g.rival_meter = 0.0
@@ -108,7 +112,7 @@ func _run() -> void:
 	reset(); start(); g._trigger_goal_celebration("", 1); ok(not h.is_unstoppable(), "off the instant a goal is scored")
 	await process_frame; await process_frame; ok(g.unstoppable_timer == 0.0, "goal clears the timer")
 	reset(); start(); g.period_clock = 0.0; await process_frame; await process_frame; ok(g.unstoppable_timer == 0.0, "period end clears it")
-	reset(); start(); g.state = g.GameState.GAME_OVER; touch(Vector2(900, 400), 0, true); ok(g.unstoppable_timer == 0.0 and g.unstoppable_meter == 0.0, "new game resets timer and meter")
+	reset(); start(); g.start_match(g.home_key, g.away_key); h = g.active_human; ok(g.unstoppable_timer == 0.0 and g.unstoppable_meter == 0.0, "new game resets timer and meter")
 	reset(); start(); paused = true; var t0 = g.unstoppable_timer
 	for i in range(60): await process_frame
 	ok(g.unstoppable_timer == t0, "pausing freezes the timer"); paused = false
@@ -120,5 +124,30 @@ func _run() -> void:
 	touch(g.btn_b_rect.get_center(), 1, false); ok(g.puck.carrier == null, "can still shoot while active")
 	for b in [g.btn_a_rect, g.btn_b_rect, g.btn_c_rect]:
 		ok(b.get_center().distance_to(g.btn_u_rect.get_center()) > (b.size.x + g.btn_u_rect.size.x) * 0.47 and not b.intersects(g.btn_u_rect), "button doesn't overlap its neighbour")
+	# --- 3.0 systems ---
+	await frames(2)
+	g.menu.show_title(); ok(g.menu.page_name == "title", "title opens")
+	g.menu.show_teams(); await frames(4); var was = g.menu.pick_home; g.menu.cycle(0, 1); ok(g.menu.pick_home != was and g.menu.pick_home != g.menu.pick_away, "team select moves and never mirrors the rival")
+	for i in range(20): g.menu.cycle(1, 1)
+	ok(g.menu.pick_home != g.menu.pick_away, "rival select never lands on your team")
+	g.menu.close(); g.start_match("FLR", "SCB"); await frames(3)
+	ok(g.home_abbr == "FLR" and g.away_abbr == "SCB" and g.home_skaters.size() == 6 and g.away_skaters.size() == 6 and g.y_sort_layer.get_child_count() == 13, "a new match swaps both teams cleanly")
+	g.state = g.GameState.PLAY; g.joy_vector = Vector2.RIGHT; g.menu.open_pause(); var clock0 = g.period_clock
+	for i in range(30): await process_frame
+	ok(paused and g.period_clock == clock0 and g.joy_vector == Vector2.ZERO, "pause stops the clock and lets go of the stick")
+	g.menu.back_to = "pause"; g.menu.show_options(); g.menu.go_back(); ok(g.menu.page_name == "pause", "options returns to pause"); g.menu.go_back(); ok(not paused and g.menu.page_name == "", "back resumes the match")
+	var q0 = Settings_node().get_value("quality")
+	for q in [0, 1, 2]: Settings_node().set_value("quality", q); g.fx.clear_all(); g.fx.goo(Vector2.ZERO, Vector2.RIGHT, 999); ok(g.fx.bits.size() == g.fx.CAPS[q], "effects stay capped at quality %d" % q)
+	Settings_node().set_value("quality", q0)
+	var saved = ConfigFile.new(); ok(saved.load("user://settings.cfg") == OK and saved.get_value("options", "quality") == q0, "options are saved to the device")
+	reset(); touch(Vector2(430, 520), 5, true); ok(g.joy_center == Vector2(430, 520), "the stick appears under the thumb"); touch(Vector2(430, 520), 5, false); ok(g.joy_center == g.joy_rest and g.joy_vector == Vector2.ZERO, "and goes home when released")
+	var held_in = true
+	for c in [Vector2(1, 1), Vector2(-1, 1), Vector2(1, -1), Vector2(-1, -1)]:
+		reset(); g.puck.carrier = null; g.puck.global_position = c * Vector2(880, 260); g.puck.launch(c, 1400.0, false, 0); g.active_human.global_position = c * Vector2(760, 200); g.joy_vector = c.normalized(); await frames(240)
+		for body in [g.puck, g.active_human]:
+			var p = body.global_position.abs() - Vector2(930, 270)
+			if body.global_position.abs().x > 1101 or body.global_position.abs().y > 441 or (p.x > 0 and p.y > 0 and p.length() > 176): held_in = false
+	ok(held_in, "nothing gets through the rounded corners")
+	reset(); g.period = 3; g.home_score = 2; g.away_score = 1; g.period_clock = 0.0; await frames(3); ok(g.state == g.GameState.GAME_OVER and g.menu.page_name == "results", "the final whistle shows the results")
 	print("\n%s" % ("ALL PASSED" if fails == 0 else "%d FAILED" % fails))
 	Engine.time_scale = 1.0; quit(1 if fails else 0)
